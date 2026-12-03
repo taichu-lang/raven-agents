@@ -95,7 +95,7 @@ func (s *ChatService) genConversationTitle(
 	bus event.Bus,
 ) *TitleGeneration {
 	gen := &TitleGeneration{}
-	provider, catalog := s.getModelProvider(model)
+	provider, catalog := s.getModelProvider(ctx, model)
 
 	if c.Title == "" {
 		gen.done.Add(1)

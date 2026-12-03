@@ -38,3 +38,9 @@ func (c ApiCode) WithMessage(message string) ApiResponse[EmptyPayload] {
 		Message: message,
 	}
 }
+
+func (c ApiCode) Empty() ApiResponse[EmptyPayload] {
+	return ApiResponse[EmptyPayload]{
+		Code: c,
+	}
+}

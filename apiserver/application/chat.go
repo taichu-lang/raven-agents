@@ -80,7 +80,7 @@ func (s *ChatService) Chat(
 		req.Model = s.cfg.DefaultModel
 	}
 
-	provider, catalog := s.getModelProvider(req.Model)
+	provider, catalog := s.getModelProvider(ctx, req.Model)
 	if provider == nil {
 		return nil, fmt.Errorf("model [%s] does not support", req.Model)
 	}
@@ -225,10 +225,19 @@ func (s *ChatService) runTurn(
 	return a.Run(ctx, messages)
 }
 
-func (s *ChatService) getModelProvider(model string) (*configs.ModelProvider, *underlying.Catalog) {
+func (s *ChatService) getModelProvider(
+	ctx context.Context,
+	model string,
+) (*configs.ModelProvider, *underlying.Catalog) {
 	catalog, ok := s.models[model]
 	if !ok {
 		return nil, nil
+	}
+
+	// A provider installed on the request context wins over the configured one; the catalog lookup
+	// stays the same, so the model must still be a known catalog model.
+	if provider := configs.ModelProviderFromContext(ctx); provider != nil {
+		return provider, catalog
 	}
 
 	for _, p := range s.cfg.Providers {
