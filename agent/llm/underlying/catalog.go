@@ -16,7 +16,6 @@ type Limit struct {
 	Output  uint64 `json:"output"         yaml:"output"`
 }
 
-// TODO(Leo): remove provider from catalog. rename publisher to lab, same as models.dev.
 type Catalog struct {
 	ID               string            `json:"id"                         yaml:"id"`
 	Name             string            `json:"name"                       yaml:"name"`
@@ -29,6 +28,5 @@ type Catalog struct {
 	Modalities       Modalities        `json:"modalities"                 yaml:"modalities"`
 	Limit            Limit             `json:"limit"                      yaml:"limit"`
 	Protocols        []Protocol        `json:"protocols"                  yaml:"protocols"`
-	Provider         string            `json:"provider,omitempty"         yaml:"provider,omitempty"`
-	Publisher        string            `json:"publisher,omitempty"        yaml:"publisher,omitempty"`
+	Lab              string            `json:"lab,omitempty"              yaml:"lab,omitempty"`
 }

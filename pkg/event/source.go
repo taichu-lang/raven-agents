@@ -62,7 +62,6 @@ type TurnStartPayload struct {
 	ConversationID string                `json:"conversation_id"`
 	TurnSeq        int64                 `json:"turn_seq"`
 	Model          string                `json:"model"`
-	Provider       string                `json:"provider"`
 	Messages       []*underlying.Message `json:"messages"`
 }
 

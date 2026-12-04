@@ -213,7 +213,6 @@ func (a *Agent) Run(ctx context.Context, input []*underlying.Message) error {
 		ConversationID: a.State.ConversationID,
 		TurnSeq:        a.State.TurnSeq,
 		Model:          a.State.Model,
-		Provider:       a.contextManager.catalog.Provider,
 		Messages:       messages,
 	})
 	defer func() {
@@ -265,7 +264,6 @@ func (a *Agent) Resume(ctx context.Context, resume []*underlying.ToolResultConte
 		ConversationID: a.State.ConversationID,
 		TurnSeq:        a.State.TurnSeq,
 		Model:          a.State.Model,
-		Provider:       a.contextManager.catalog.Provider,
 		Messages:       []*underlying.Message{message},
 	})
 	defer func() {

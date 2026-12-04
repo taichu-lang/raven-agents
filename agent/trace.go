@@ -40,10 +40,8 @@ type TraceSubscriber struct {
 	// compact.end.
 	compactSpan trace.Span
 
-	// provider and model of the current turn, captured on turn.start and forwarded to each
-	// llm span.
-	provider string
-	model    string
+	// model of the current turn, captured on turn.start and forwarded to each llm span.
+	model string
 
 	// toolSpans holds the in-flight tool spans keyed by tool call id. Tools of one iteration
 	// execute concurrently, so their spans overlap in time and are closed as the results arrive;
@@ -150,10 +148,8 @@ func (s *TraceSubscriber) onTurnStart(turn *event.TurnStartPayload) {
 	)
 	s.turnSpan.SetAttributes(
 		attribute.String(observability.OpenInferenceSpanKind, observability.SpanKindAgent),
-		attribute.String(observability.LLMProvider, turn.Provider),
 		attribute.String(observability.LLMModelName, turn.Model),
 	)
-	s.provider = turn.Provider
 	s.model = turn.Model
 
 	for i, m := range turn.Messages {
@@ -189,7 +185,6 @@ func (s *TraceSubscriber) onLLMStart(input []*underlying.Message) {
 	_, s.llmSpan = s.tracer.Start(s.iterationCtx, "chat "+s.model)
 	s.llmSpan.SetAttributes(
 		attribute.String(observability.OpenInferenceSpanKind, observability.SpanKindLLM),
-		attribute.String(observability.LLMProvider, s.provider),
 		attribute.String(observability.LLMModelName, s.model),
 	)
 

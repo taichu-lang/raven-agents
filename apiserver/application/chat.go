@@ -26,6 +26,10 @@ import (
 const EventConversationStart = "conversation.start"
 const TemplateTitlePrompt = "title.prompt"
 
+type LLMProviderRouter interface {
+	Pick(model string) *underlying.ProviderOptions
+}
+
 type ChatService struct {
 	cfg             *configs.Config
 	logger          *slog.Logger
@@ -35,22 +39,18 @@ type ChatService struct {
 	promptTemplate  *template.Template
 	models          map[string]*underlying.Catalog
 	mcp             *MCPService
+	router          LLMProviderRouter
 }
 
 func NewChatService(
 	cfg *configs.Config,
-	catalogs configs.ModelCatalogSlice,
 	store *infrastructure.ConversationStore,
 	mcpService *MCPService,
+	router LLMProviderRouter,
 ) *ChatService {
 	temp, err := template.New(TemplateTitlePrompt).Parse(cfg.Prompt.TitleGen)
 	if err != nil {
 		panic(err)
-	}
-
-	models := make(map[string]*underlying.Catalog)
-	for _, catalog := range catalogs {
-		models[catalog.ID] = catalog
 	}
 
 	return &ChatService{
@@ -60,8 +60,8 @@ func NewChatService(
 		skillsDir:       path.Join(cfg.AppDir, ".agents", "skills"),
 		sandboxProvider: local.NewProvider(),
 		promptTemplate:  temp,
-		models:          models,
 		mcp:             mcpService,
+		router:          router,
 	}
 }
 
@@ -80,7 +80,7 @@ func (s *ChatService) Chat(
 		req.Model = s.cfg.DefaultModel
 	}
 
-	provider, catalog := s.getModelProvider(ctx, req.Model)
+	provider := s.router.Pick(req.Model)
 	if provider == nil {
 		return nil, fmt.Errorf("model [%s] does not support", req.Model)
 	}
@@ -105,17 +105,11 @@ func (s *ChatService) Chat(
 
 	titleGen := s.genConversationTitle(ctx, c, req.Text, req.Model, bus)
 	options := &agent.AgentOptions{
-		Name:           fmt.Sprintf("main-#%d", c.ID),
-		UserID:         strconv.FormatInt(userID, 10),
-		ConversationID: req.ConversationID,
-		Store:          s.store.GetUnderlying(),
-		LLM: &underlying.ProviderOptions{
-			ApiKey:       provider.ApiKey,
-			ChatURL:      provider.ChatURL,
-			Instructions: s.cfg.Instructions,
-			Catalog:      catalog,
-			Alias:        provider.GetAlias(req.Model),
-		},
+		Name:            fmt.Sprintf("main-#%d", c.ID),
+		UserID:          strconv.FormatInt(userID, 10),
+		ConversationID:  req.ConversationID,
+		Store:           s.store.GetUnderlying(),
+		LLM:             provider,
 		SkillDirs:       []string{s.skillsDir},
 		SandboxProvider: s.sandboxProvider,
 	}
@@ -128,7 +122,7 @@ func (s *ChatService) Chat(
 	mc := &agent.MiddlewareContext{
 		UserID:         userID,
 		ConversationID: req.ConversationID,
-		Model:          catalog.ID,
+		Model:          req.Model,
 	}
 	for _, source := range agent.MiddlewareSourcesFromContext(ctx) {
 		options.Middlewares = append(options.Middlewares, source.WithMiddlewares(ctx, mc)...)
@@ -225,26 +219,40 @@ func (s *ChatService) runTurn(
 	return a.Run(ctx, messages)
 }
 
-func (s *ChatService) getModelProvider(
-	ctx context.Context,
-	model string,
-) (*configs.ModelProvider, *underlying.Catalog) {
-	catalog, ok := s.models[model]
+type DefaultProviderRouter struct {
+	cfg    *configs.Config
+	models map[string]*underlying.Catalog
+}
+
+func NewDefaultProviderRouter(cfg *configs.Config, catalogs configs.ModelCatalogSlice) *DefaultProviderRouter {
+	models := make(map[string]*underlying.Catalog)
+	for _, catalog := range catalogs {
+		models[catalog.ID] = catalog
+	}
+
+	return &DefaultProviderRouter{
+		cfg:    cfg,
+		models: models,
+	}
+}
+
+func (r *DefaultProviderRouter) Pick(model string) *underlying.ProviderOptions {
+	catalog, ok := r.models[model]
 	if !ok {
-		return nil, nil
+		return nil
 	}
 
-	// A provider installed on the request context wins over the configured one; the catalog lookup
-	// stays the same, so the model must still be a known catalog model.
-	if provider := configs.ModelProviderFromContext(ctx); provider != nil {
-		return provider, catalog
-	}
-
-	for _, p := range s.cfg.Providers {
-		if p.Name == catalog.Provider {
-			return &p, catalog
+	for _, p := range r.cfg.Providers {
+		if p.Name == catalog.Lab {
+			return &underlying.ProviderOptions{
+				ApiKey:       p.ApiKey,
+				ChatURL:      p.ChatURL,
+				Instructions: r.cfg.Instructions,
+				Catalog:      catalog,
+				Alias:        p.GetAlias(model),
+			}
 		}
 	}
 
-	return nil, nil
+	return nil
 }

@@ -9,11 +9,28 @@ import (
 	"github.com/taichu-lang/raven-agents/mcp"
 )
 
+func NewChatService(
+	cfg *configs.Config,
+	store *infrastructure.Store,
+	mcpManager *mcp.Manager,
+	catalogs configs.ModelCatalogSlice,
+) *application.ChatService {
+	mcpService, err := application.NewMCPService(store.MCP, mcpManager, cfg.MCP.CredentialKey)
+	if err != nil {
+		panic(err)
+	}
+
+	picker := application.NewDefaultProviderRouter(cfg, catalogs)
+	chatService := application.NewChatService(cfg, store.Conversation, mcpService, picker)
+	return chatService
+}
+
 func AddRouters(
 	router *gin.Engine,
 	cfg *configs.Config,
 	catalogs configs.ModelCatalogSlice,
 	store *infrastructure.Store,
+	chatService *application.ChatService,
 	mcpManager *mcp.Manager,
 ) error {
 	// Registered on the engine so that preflight OPTIONS requests, which match no route, still pass through it.
@@ -23,12 +40,6 @@ func AddRouters(
 	modelHandler := NewModelHandler(catalogs)
 	modelHandler.AddRouters(group)
 
-	mcpService, err := application.NewMCPService(store.MCP, mcpManager, cfg.MCP.CredentialKey)
-	if err != nil {
-		return err
-	}
-
-	chatService := application.NewChatService(cfg, catalogs, store.Conversation, mcpService)
 	chatHandler := NewChatHandler(chatService)
 	chatHandler.AddRouters(group)
 

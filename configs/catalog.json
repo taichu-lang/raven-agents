@@ -19,7 +19,7 @@
     },
     "limit": { "context": 1050000, "input": 922000, "output": 128000 },
     "protocols": ["responses"],
-    "provider": "openai"
+    "lab": "openai"
   },
   {
     "id": "gpt-6.1-sol",
@@ -41,7 +41,7 @@
     },
     "limit": { "context": 1050000, "input": 922000, "output": 128000 },
     "protocols": ["responses"],
-    "provider": "openai"
+    "lab": "openai"
   },
   {
     "id": "gpt-5.4",
@@ -63,7 +63,7 @@
     },
     "limit": { "context": 1050000, "input": 922000, "output": 128000 },
     "protocols": ["responses"],
-    "provider": "openai"
+    "lab": "openai"
   },
   {
     "id": "gpt-6-luna",
@@ -85,7 +85,7 @@
     },
     "limit": { "context": 1050000, "input": 922000, "output": 128000 },
     "protocols": ["responses"],
-    "provider": "openai"
+    "lab": "openai"
   },
   {
     "id": "deepseek-v4.1-flash",
@@ -102,7 +102,7 @@
     "modalities": { "input": ["text", "image"], "output": ["text"] },
     "limit": { "context": 1048576, "output": 384000 },
     "protocols": ["responses"],
-    "provider": "deepseek"
+    "lab": "deepseek"
   },
   {
     "id": "qwen3.8-max",
@@ -123,6 +123,6 @@
     },
     "limit": { "context": 1000000, "output": 131072 },
     "protocols": ["responses", "claude"],
-    "provider": "bailian"
+    "lab": "qwen"
   }
 ]

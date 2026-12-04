@@ -95,16 +95,11 @@ func (s *ChatService) genConversationTitle(
 	bus event.Bus,
 ) *TitleGeneration {
 	gen := &TitleGeneration{}
-	provider, catalog := s.getModelProvider(ctx, model)
+	provider := s.router.Pick(model)
 
 	if c.Title == "" {
 		gen.done.Add(1)
-		runner := llm.NewRunner(&underlying.ProviderOptions{
-			ApiKey:  provider.ApiKey,
-			ChatURL: provider.ChatURL,
-			Catalog: catalog,
-			Alias:   provider.GetAlias(model),
-		})
+		runner := llm.NewRunner(provider)
 
 		var prompt bytes.Buffer
 		if err := s.promptTemplate.Execute(&prompt, map[string]interface{}{

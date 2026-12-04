@@ -44,7 +44,9 @@ func main() {
 	defer mcpManager.Close()
 
 	engine := gin.Default()
-	if err := handler.AddRouters(engine, cfg, catalogs, store, mcpManager); err != nil {
+
+	chatService := handler.NewChatService(cfg, store, mcpManager, catalogs)
+	if err := handler.AddRouters(engine, cfg, catalogs, store, chatService, mcpManager); err != nil {
 		logger.Error("failed to add routers", "err", err)
 		os.Exit(1)
 	}

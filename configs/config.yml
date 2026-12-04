@@ -46,7 +46,7 @@ instructions: |-
 default_model: "qwen3.8-max"
 
 providers:
-  - name: bailian
+  - name: qwen
     api_key: "${RAVEN_APIKEY}"
     chat_url: "${RAVEN_API}"
 
