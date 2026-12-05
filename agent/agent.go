@@ -499,6 +499,7 @@ func (a *Agent) invokeOneTool(
 ) *underlying.ToolResultContent {
 	t := a.ToolRegistry.Get(call.Name)
 	if t == nil {
+		slog.Error("tool not found in the registry", "name", call.Name)
 		return underlying.NewToolResultContent(
 			call.ID,
 			call.Name,
@@ -511,11 +512,13 @@ func (a *Agent) invokeOneTool(
 
 	out, err := t.Call(ctx, call.Arguments)
 	if err != nil {
+		slog.Error("failed to invoke tool", "name", call.Name, "args", call.Arguments, "err", err)
 		return underlying.NewToolResultContent(call.ID, call.Name, err.Error(), true)
 	}
 
 	encoded, err := json.Marshal(out)
 	if err != nil {
+		slog.Error("tool output is not json", "name", call.Name, "err", err)
 		return underlying.NewToolResultContent(call.ID, call.Name, err.Error(), true)
 	}
 

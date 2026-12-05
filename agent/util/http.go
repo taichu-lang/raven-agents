@@ -61,6 +61,6 @@ func init() {
 	}
 
 	DefaultClient = &http.Client{
-		Transport: newTransport(60, false),
+		Transport: newTransport(60*time.Second, false),
 	}
 }

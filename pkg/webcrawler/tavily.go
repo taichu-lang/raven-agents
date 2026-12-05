@@ -171,7 +171,7 @@ func (t *TavilyCrawler) post(ctx context.Context, path string, body, out any) er
 	}
 	defer resp.Body.Close()
 
-	if resp.StatusCode >= 300 {
+	if resp.StatusCode >= 400 {
 		msg, _ := io.ReadAll(io.LimitReader(resp.Body, tavilyErrorBodyLimit))
 		return fmt.Errorf("unexpected status %d: %s", resp.StatusCode, strings.TrimSpace(string(msg)))
 	}
