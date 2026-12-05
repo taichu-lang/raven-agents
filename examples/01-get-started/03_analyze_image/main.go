@@ -7,14 +7,14 @@ import (
 	"os"
 
 	"github.com/taichu-lang/raven-agents/agent"
-	"github.com/taichu-lang/raven-agents/agent/llm"
-	"github.com/taichu-lang/raven-agents/agent/llm/underlying"
+	"github.com/taichu-lang/raven-agents/generative"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
 )
 
 func main() {
 	agent.UseJsonLog(agent.WithLoggerLevel("debug"))
 
-	model := llm.NewRunner(&underlying.ProviderOptions{
+	model := generative.NewRunner(&underlying.ProviderOptions{
 		ApiKey:  os.Getenv("OPENAI_APIKEY"),
 		ChatURL: fmt.Sprintf("%s/v1/responses", os.Getenv("OPENAI_API")),
 		Catalog: &underlying.Catalog{

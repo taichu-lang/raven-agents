@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	"github.com/google/jsonschema-go/jsonschema"
-	"github.com/taichu-lang/raven-agents/agent/llm/underlying"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
 	"github.com/taichu-lang/raven-agents/tool"
 )
 

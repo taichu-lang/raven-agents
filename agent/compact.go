@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"strings"
 
-	"github.com/taichu-lang/raven-agents/agent/llm"
-	"github.com/taichu-lang/raven-agents/agent/llm/underlying"
 	"github.com/taichu-lang/raven-agents/agent/persistent"
+	"github.com/taichu-lang/raven-agents/generative"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
 )
 
 const (
@@ -97,11 +97,11 @@ type Compactor struct {
 func NewCompactor(
 	provider *underlying.ProviderOptions,
 	options *CompactOptions,
-	middlewares ...llm.Middleware,
+	middlewares ...generative.Middleware,
 ) *Compactor {
 	resolved := options.withDefaults()
 
-	runner := llm.NewRunner(provider, append(middlewares, llm.NewSummaryTagMiddleware())...)
+	runner := generative.NewRunner(provider, append(middlewares, generative.NewSummaryTagMiddleware())...)
 	strategy := resolved.Strategy
 	if strategy == nil {
 		strategy = &llmSummarizer{runner: runner}
@@ -250,7 +250,7 @@ func boundarySafe(messages []*underlying.Message, cut int) bool {
 // llmSummarizer is the default CompactStrategy: it renders the dropped span as a plain-text transcript and asks
 // the same model to summarize it for its future self.
 type llmSummarizer struct {
-	runner *llm.Runner
+	runner *generative.Runner
 }
 
 const summarizeInstruction = `You are compacting an agent conversation. Summarize the transcript below for the agent's future self: user goals, decisions made, tool actions and their outcomes, files touched, open tasks. Be terse; preserve facts, drop prose.`

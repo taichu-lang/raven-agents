@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 
-	"github.com/taichu-lang/raven-agents/agent/llm"
-	"github.com/taichu-lang/raven-agents/agent/llm/underlying"
 	"github.com/taichu-lang/raven-agents/agent/persistent"
+	"github.com/taichu-lang/raven-agents/generative"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
 	"github.com/taichu-lang/raven-agents/pkg/database"
 	"github.com/taichu-lang/raven-agents/pkg/event"
 )
@@ -35,7 +35,7 @@ type ContextManager struct {
 func NewContextManager(
 	provider *underlying.ProviderOptions,
 	compact *CompactOptions,
-	middlewares []llm.Middleware,
+	middlewares []generative.Middleware,
 	store Repository,
 ) *ContextManager {
 	cm := &ContextManager{

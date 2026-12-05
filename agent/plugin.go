@@ -3,7 +3,7 @@ package agent
 import (
 	"context"
 
-	"github.com/taichu-lang/raven-agents/agent/llm"
+	"github.com/taichu-lang/raven-agents/generative"
 )
 
 // MiddlewareSource is the plugin point for injecting LLM middlewares into the agent's execution flow from
@@ -14,7 +14,7 @@ import (
 type MiddlewareSource interface {
 	// WithMiddlewares builds the middlewares this source contributes for the request described by mc. Returning
 	// nil contributes nothing.
-	WithMiddlewares(ctx context.Context, mc *MiddlewareContext) []llm.Middleware
+	WithMiddlewares(ctx context.Context, mc *MiddlewareContext) []generative.Middleware
 }
 
 // MiddlewareContext carries the request-scoped identity a source needs to build its middlewares.

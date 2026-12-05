@@ -4,7 +4,7 @@ import (
 	"embed"
 	"fmt"
 
-	"github.com/taichu-lang/raven-agents/agent/llm/underlying"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
 )
 
 //go:embed prompts

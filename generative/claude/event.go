@@ -2,7 +2,7 @@ package claude
 
 import (
 	"github.com/anthropics/anthropic-sdk-go"
-	"github.com/taichu-lang/raven-agents/agent/llm/underlying"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
 )
 
 // deltaChunk converts a stream event into a delta chunk, or nil when the event carries no displayable delta.

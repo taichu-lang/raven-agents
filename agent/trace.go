@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/taichu-lang/raven-agents/agent/llm/underlying"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
 	"github.com/taichu-lang/raven-agents/pkg/event"
 	"github.com/taichu-lang/raven-agents/pkg/observability"
 	"go.opentelemetry.io/otel"

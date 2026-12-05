@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/taichu-lang/raven-agents/agent/llm/underlying"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
 )
 
 type ModelCatalogSlice = []*underlying.Catalog

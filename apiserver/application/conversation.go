@@ -7,10 +7,10 @@ import (
 	"sync"
 
 	"github.com/google/uuid"
-	"github.com/taichu-lang/raven-agents/agent/llm"
-	"github.com/taichu-lang/raven-agents/agent/llm/underlying"
 	"github.com/taichu-lang/raven-agents/apiserver/domain"
 	"github.com/taichu-lang/raven-agents/apiserver/infrastructure"
+	"github.com/taichu-lang/raven-agents/generative"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
 	"github.com/taichu-lang/raven-agents/pkg/database"
 	"github.com/taichu-lang/raven-agents/pkg/event"
 )
@@ -99,7 +99,7 @@ func (s *ChatService) genConversationTitle(
 
 	if c.Title == "" {
 		gen.done.Add(1)
-		runner := llm.NewRunner(provider)
+		runner := generative.NewRunner(provider)
 
 		var prompt bytes.Buffer
 		if err := s.promptTemplate.Execute(&prompt, map[string]interface{}{
@@ -136,7 +136,7 @@ func (s *ChatService) genConversationTitle(
 	return gen
 }
 
-func (g *TitleGeneration) generate(ctx context.Context, runner *llm.Runner, input string) string {
+func (g *TitleGeneration) generate(ctx context.Context, runner *generative.Runner, input string) string {
 	var title string
 	for chunk, err := range runner.Run(ctx, []*underlying.Message{
 		{

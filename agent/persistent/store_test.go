@@ -8,8 +8,8 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
-	"github.com/taichu-lang/raven-agents/agent/llm/underlying"
 	"github.com/taichu-lang/raven-agents/agent/persistent"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
 	"github.com/taichu-lang/raven-agents/pkg/database"
 )
 
@@ -124,7 +124,10 @@ func TestSummaryLifecycle(t *testing.T) {
 	}
 
 	// A missing anchor is an explicit error so the caller falls back to full history.
-	if _, err := store.LoadMessagesAfter(ctx, conversationID, "gone"); !errors.Is(err, persistent.ErrMessageNotFound) {
+	if _, err := store.LoadMessagesAfter(ctx, conversationID, "gone"); !errors.Is(
+		err,
+		persistent.ErrMessageNotFound,
+	) {
 		t.Fatalf("expected ErrMessageNotFound, got %v", err)
 	}
 }

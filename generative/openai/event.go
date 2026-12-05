@@ -5,7 +5,7 @@ import (
 	"strings"
 
 	"github.com/openai/openai-go/v3/responses"
-	"github.com/taichu-lang/raven-agents/agent/llm/underlying"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
 )
 
 func responsesFinishReason(resp *responses.Response) string {

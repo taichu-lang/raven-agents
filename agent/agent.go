@@ -12,8 +12,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/taichu-lang/raven-agents/agent/hook"
-	"github.com/taichu-lang/raven-agents/agent/llm"
-	"github.com/taichu-lang/raven-agents/agent/llm/underlying"
+	"github.com/taichu-lang/raven-agents/generative"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
 	"github.com/taichu-lang/raven-agents/pkg/database"
 	"github.com/taichu-lang/raven-agents/pkg/event"
 	"github.com/taichu-lang/raven-agents/pkg/webcrawler"
@@ -51,7 +51,7 @@ type AgentOptions struct {
 
 	// Middlewares are appended to the default LLM middleware chain, so they wrap every LLM call of the agent,
 	// one per iteration. They run closest to the provider.
-	Middlewares []llm.Middleware
+	Middlewares []generative.Middleware
 
 	// Compact configures context compaction; nil selects the defaults. Compaction stays disabled when a context
 	// window is not provided.
@@ -72,7 +72,6 @@ type MCPServerInfo struct {
 
 type Agent struct {
 	State         *AgentState
-	LLM           *llm.Runner
 	Budget        Budget
 	SkillRegistry *SkillRegistry
 	ToolRegistry  *tool.ToolRegistry
@@ -80,6 +79,7 @@ type Agent struct {
 	Store         Repository
 	Sandbox       sandbox.Sandbox
 
+	generator      *generative.Runner
 	mq             event.Bus
 	contextManager *ContextManager
 	tracer         *TraceSubscriber
@@ -101,7 +101,7 @@ func New(mq event.Bus, tools *tool.ToolRegistry, options *AgentOptions) *Agent {
 		mq:           mq,
 		ToolRegistry: tools,
 		Hooks:        hook.NewRegistry(),
-		LLM:          llm.NewRunner(options.LLM, options.Middlewares...),
+		generator:    generative.NewRunner(options.LLM, options.Middlewares...),
 	}
 	a.init(options)
 	return a
@@ -351,7 +351,7 @@ func (a *Agent) iterate(
 	// The input is captured at the call site so that it includes the tool results just added by
 	// invokeToolCalls; consumers can rely on llm.start preceding the delta/usage/complete events.
 	a.onEvent(ctx, event.SourceTypeAgent, event.EventLLMStart, a.contextManager.Messages)
-	for chunk, err := range a.LLM.Run(ctx, a.contextManager.Messages, opts...) {
+	for chunk, err := range a.generator.Run(ctx, a.contextManager.Messages, opts...) {
 		if err != nil {
 			a.onEvent(ctx, event.SourceTypeAgent, event.EventLLMError, err)
 			return err

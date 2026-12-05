@@ -9,8 +9,8 @@ import (
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
-	"github.com/taichu-lang/raven-agents/agent/llm/underlying"
 	"github.com/taichu-lang/raven-agents/agent/util"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
 )
 
 // defaultMaxTokens is used when the catalog does not declare an output limit; the messages api requires

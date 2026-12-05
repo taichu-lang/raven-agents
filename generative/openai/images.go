@@ -12,7 +12,7 @@ import (
 	"regexp"
 
 	"github.com/openai/openai-go/v3"
-	"github.com/taichu-lang/raven-agents/agent/llm/underlying"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
 )
 
 // imageBaseRequest carries the parameters shared by the generations and edits endpoints. Optional fields are

@@ -1,11 +1,11 @@
-package llm
+package generative
 
 import (
 	"context"
 	"log/slog"
 
-	"github.com/taichu-lang/raven-agents/agent/llm/openai"
-	"github.com/taichu-lang/raven-agents/agent/llm/underlying"
+	"github.com/taichu-lang/raven-agents/generative/openai"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
 )
 
 // RunFunc declares the abstract entrypoint for nodes (ex: llm, middleware) in the agent.
@@ -24,7 +24,7 @@ type Runner struct {
 // injection point for per-call concerns like metering.
 func NewRunner(options *underlying.ProviderOptions, extra ...Middleware) *Runner {
 	a := &Runner{
-		logger:     slog.Default().With("runner", "llm"),
+		logger:     slog.Default().With("runner", "generator"),
 		underlying: newProvider(options),
 	}
 
@@ -35,8 +35,8 @@ func NewRunner(options *underlying.ProviderOptions, extra ...Middleware) *Runner
 
 	// -> structured_output::run
 	//   -> logger::run
-	//      -> llm::gen
-	//      <- llm::chunk
+	//      -> generator::gen
+	//      <- generator::chunk
 	//   <- logger::next
 	// <- structured_output::next
 	chain := compileRunChain(a.invoke, middlewares)

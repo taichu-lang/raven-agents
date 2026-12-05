@@ -7,8 +7,8 @@ import (
 	"os"
 
 	"github.com/taichu-lang/raven-agents/agent"
-	"github.com/taichu-lang/raven-agents/agent/llm"
-	"github.com/taichu-lang/raven-agents/agent/llm/underlying"
+	"github.com/taichu-lang/raven-agents/generative"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
 	"github.com/taichu-lang/raven-agents/pkg/event"
 	"github.com/taichu-lang/raven-agents/pkg/observability"
 	"github.com/taichu-lang/raven-agents/tool"
@@ -19,7 +19,7 @@ type CustomMiddleware struct {
 }
 
 func (c *CustomMiddleware) Run(
-	next llm.RunFunc,
+	next generative.RunFunc,
 	ctx context.Context,
 	messages []*underlying.Message,
 	options *underlying.GenOptions,
@@ -76,7 +76,7 @@ func main() {
 		},
 		UserID:         "1",
 		ConversationID: "1",
-		Middlewares:    []llm.Middleware{mc},
+		Middlewares:    []generative.Middleware{mc},
 	})
 	a.Run(ctx, []*underlying.Message{
 		{

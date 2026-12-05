@@ -12,7 +12,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/taichu-lang/raven-agents/agent/llm/underlying"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
 )
 
 func newImageTestProvider(endpoint string) *Provider {

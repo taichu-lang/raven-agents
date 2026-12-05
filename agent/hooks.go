@@ -9,7 +9,7 @@ import (
 	"strings"
 
 	"github.com/taichu-lang/raven-agents/agent/hook"
-	"github.com/taichu-lang/raven-agents/agent/llm/underlying"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
 	"github.com/taichu-lang/raven-agents/pkg/event"
 )
 

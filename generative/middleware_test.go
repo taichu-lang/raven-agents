@@ -1,10 +1,10 @@
-package llm
+package generative
 
 import (
 	"context"
 	"testing"
 
-	"github.com/taichu-lang/raven-agents/agent/llm/underlying"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
 )
 
 // The tag middleware re-tags only the final chunk of the compaction stream; deltas and usage

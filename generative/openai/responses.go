@@ -11,8 +11,8 @@ import (
 
 	"github.com/openai/openai-go/v3/packages/ssestream"
 	"github.com/openai/openai-go/v3/responses"
-	"github.com/taichu-lang/raven-agents/agent/llm/underlying"
 	"github.com/taichu-lang/raven-agents/agent/util"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
 )
 
 type Provider struct {

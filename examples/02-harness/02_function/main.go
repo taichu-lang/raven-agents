@@ -8,7 +8,7 @@ import (
 	"sync/atomic"
 
 	"github.com/taichu-lang/raven-agents/agent"
-	"github.com/taichu-lang/raven-agents/agent/llm/underlying"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
 	"github.com/taichu-lang/raven-agents/pkg/event"
 	"github.com/taichu-lang/raven-agents/pkg/observability"
 	"github.com/taichu-lang/raven-agents/sandbox/local"

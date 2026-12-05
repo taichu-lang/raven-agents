@@ -8,9 +8,9 @@ import (
 	"path/filepath"
 
 	"github.com/taichu-lang/raven-agents/agent"
-	"github.com/taichu-lang/raven-agents/agent/llm"
-	"github.com/taichu-lang/raven-agents/agent/llm/openai"
-	"github.com/taichu-lang/raven-agents/agent/llm/underlying"
+	"github.com/taichu-lang/raven-agents/generative"
+	"github.com/taichu-lang/raven-agents/generative/openai"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
 )
 
 func main() {
@@ -56,7 +56,7 @@ func main() {
 
 	// Feed the result back to a chat model as vision input: contents become input_image blocks inside a user
 	// message.
-	vision := llm.NewRunner(&underlying.ProviderOptions{
+	vision := generative.NewRunner(&underlying.ProviderOptions{
 		ApiKey:  os.Getenv("OPENAI_APIKEY"),
 		ChatURL: fmt.Sprintf("%s/v1/responses", os.Getenv("OPENAI_API")),
 		Catalog: &underlying.Catalog{ID: "gpt-6-astra"},

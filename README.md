@@ -16,7 +16,7 @@ The framework is split into two layers:
 
 - **Harness Loop (outer layer)** — the `Agent` owns control flow: turn lifecycle, tool
   activation, context building, budget, human-in-the-loop pausing, checkpointing and events.
-- **Middleware Chain (inner layer)** — the `llm.Runner` wraps a single LLM call only:
+- **Middleware Chain (inner layer)** — the `generative.Runner` wraps a single LLM call only:
   onion-style middlewares (structured output, logging, ...) around a pluggable provider
   adapter, yielding a stream of typed response chunks.
 
@@ -32,10 +32,10 @@ The framework is split into two layers:
 │    AgentState · Budget · Hook Registry (user_input,          │
 │    pre_tool_use, post_tool_use) · ToolRegistry · SkillRegistry│
 ├──────────────────────────────────────────────────────────────┤
-│  llm.Runner — Middleware Chain                               │
+│  generative.Runner — Middleware Chain                        │
 │    structured_output → logger → provider adapter             │
-│    (OpenAI Responses API today; underlying.Provider is the   │
-│    extension point)                                          │
+│    (OpenAI Responses API and Anthropic Messages API today;   │
+│    underlying.Provider is the extension point)               │
 ├──────────────────────────────────────────────────────────────┤
 │  EventBus (turn/iteration/llm/tool/runtime events)           │
 │  Repository (Postgres / SQLite / discard) · Sandbox · Tracer │
@@ -48,7 +48,7 @@ The framework is split into two layers:
 | ------------- | ---------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | Agent loop    | [`agent`](agent/agent.go)                                                    | `Run` starts a turn, `Resume` continues one paused for approval; iterates LLM call → tool execution until done, paused, or the budget is exceeded. Tool calls within an iteration run concurrently; every message is checkpointed to the store as it is produced.                                            |
 | State         | [`agent/state.go`](agent/state.go)                                           | Serializable per-turn state: status (`idle` / `running` / `waiting_approval` / `done` / `failed` / `interrupted`), messages, pending tool calls, activated skills, token usage. A fresh Agent restores prior turns from the store, so any process can resume a conversation.                                 |
-| LLM runner    | [`agent/llm`](agent/llm/llm.go)                                              | Compiles the middleware chain and streams `delta` / `usage` / `final` chunks from the provider ([`agent/llm/openai`](agent/llm/openai/responses.go) implements the OpenAI Responses API; [`agent/llm/underlying`](agent/llm/underlying/provider.go) defines the provider abstraction).                       |
+| LLM runner    | [`generative`](generative/generator.go)                                      | Compiles the middleware chain and streams `delta` / `usage` / `final` chunks from the provider ([`generative/openai`](generative/openai/responses.go) implements the OpenAI Responses API, [`generative/claude`](generative/claude/provider.go) the Anthropic Messages API; [`generative/underlying`](generative/underlying/provider.go) defines the provider abstraction). |
 | Tools         | [`agent/tool.go`](agent/tool.go), [`tool/functool`](tool/functool)           | `ToolRegistry` computes the active tool set per turn via selector functions. Builtin tools: `Skill` (load a skill by name), `exec-command` (registered when a sandbox is configured), `question` (human-in-the-loop). `functool` turns a plain Go function into a tool with a JSON-schema-derived signature. |
 | Skills        | [`agent/skill.go`](agent/skill.go), [`agent/skill`](agent/skill/loader.go)   | Reusable `SKILL.md` instruction packs loaded from directories (e.g. `~/.agents/skills`). Users can select skills eagerly (rewritten into a `Skill` tool-call/result pair before the turn) and the model can pull them lazily by name — both paths look identical to the model.                               |
 | Hooks         | [`agent/hook`](agent/hook/hook.go), [`agent/hooks.go`](agent/hooks.go)       | Named extension points (`user_input`, `pre_tool_use`, `post_tool_use`) returning `allow` / `deny` / `ask` decisions; `ask` pauses the turn into `waiting_approval` and emits a HITL event.                                                                                                                   |
@@ -123,7 +123,9 @@ To try it out with a frontend, use the companion UI
 
 ## Examples
 
-All examples read the provider configuration from environment variables:
+Most examples read the provider configuration from `OPENAI_APIKEY` / `OPENAI_API`; examples
+that target a gateway use `RAVEN_APIKEY` / `RAVEN_API`, and `09_web_search` also needs
+`TAVILY_APIKEY`:
 
 ```sh
 export OPENAI_APIKEY=<your-api-key>
@@ -132,7 +134,7 @@ export OPENAI_API=<responses-api-endpoint>   # e.g. https://api.openai.com/v1/re
 
 ### 01 — Get started (LLM runner)
 
-Direct use of the `llm.Runner` / middleware chain, without the harness loop.
+Direct use of the `generative.Runner` / middleware chain, without the harness loop.
 
 | Example                                                                      | Description                                                                                     |
 | ---------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
@@ -140,6 +142,7 @@ Direct use of the `llm.Runner` / middleware chain, without the harness loop.
 | [02_multi_turn](examples/01-get-started/02_multi_turn/main.go)               | Keep the message list yourself and carry on a multi-turn conversation at the runner level.      |
 | [03_analyze_image](examples/01-get-started/03_analyze_image/main.go)         | Multimodal input: attach an image file to a message and have the model analyze it.              |
 | [04_structured_output](examples/01-get-started/04_structured_output/main.go) | Constrain the response to a Go struct via the structured-output middleware.                     |
+| [05_generate_image](examples/01-get-started/05_generate_image/main.go)       | Text-to-image via the OpenAI image API, with progressive previews while the image renders.      |
 
 ### 02 — Harness (agent loop)
 
@@ -152,6 +155,10 @@ Full `Agent` instances driven by the event bus.
 | [03_multi_turn](examples/02-harness/03_multi_turn/main.go)         | Multiple turns on one conversation: each `Run` appends a turn and restores the history.                  |
 | [04_postgres_store](examples/02-harness/04_postgres_store/main.go) | Persist turns and messages to Postgres so the conversation survives across agent instances.              |
 | [05_hello_skill](examples/02-harness/05_hello_skill/main.go)       | Install a `SKILL.md` under `$HOME/.agents/skills` and let the agent load it through the `Skill` tool.    |
+| [06_tool_search](examples/02-harness/06_tool_search/main.go)       | Deferred tool discovery: register MCP-style tools with `RegisterDeferred` and let the model find them via `tool_search`. |
+| [07_middleware_injection](examples/02-harness/07_middleware_injection/main.go) | Inject a custom `generative.Middleware` into the runner chain (token metering).                |
+| [08_context_compact](examples/02-harness/08_context_compact/main.go) | Context compaction under a low `Budget.MaxContextTokens`; summaries persist and reload on a fresh agent. |
+| [09_web_search](examples/02-harness/09_web_search/main.go)         | Give the agent web search and fetch tools backed by `pkg/webcrawler` (Tavily).                          |
 
 Run any example with:
 
@@ -163,13 +170,15 @@ go run ./examples/01-get-started/01_hello_agent
 
 ```
 agent/          Harness loop, state, tools, skills, hooks, persistence
-  llm/          Middleware chain + provider adapters (openai, underlying)
   persistent/   Turn/message store
+generative/     Middleware chain + provider adapters (openai, claude, underlying)
 apiserver/      DDD-layered HTTP/SSE chat service (handler/application/domain/infrastructure)
 cmd/apiserver/  API server entrypoint
-pkg/       database, event bus, observability
+pkg/            database, event bus, observability, webcrawler
 sandbox/        Execution environment abstraction (+ local provider)
 tool/           Tool interface and functool helper
+mcp/            MCP server bridge (deferred tool discovery)
+configs/        Server config and model catalog
 migrations/     Postgres and SQLite schema migrations
 docs/           Design documents (中文)
 examples/       Runnable examples (get-started, harness)

@@ -1,6 +1,6 @@
 package event
 
-import "github.com/taichu-lang/raven-agents/agent/llm/underlying"
+import "github.com/taichu-lang/raven-agents/generative/underlying"
 
 type SourceType string
 
