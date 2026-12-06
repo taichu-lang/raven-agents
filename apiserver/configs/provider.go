@@ -1,7 +1,5 @@
 package configs
 
-import "context"
-
 type ModelTransform struct {
 	// Model is the standard model id.
 	Model string `json:"model" yaml:"model"`
@@ -25,19 +23,4 @@ func (mp *ModelProvider) GetAlias(model string) string {
 	}
 
 	return ""
-}
-
-type modelProviderContextKey struct{}
-
-// ContextWithModelProvider installs a provider for the duration of one request. The chat service prefers it
-// over the provider named by the catalog, which lets a deployment route a model to a provider other than the
-// configured one (ex: a per-user provider held upstream).
-func ContextWithModelProvider(ctx context.Context, provider *ModelProvider) context.Context {
-	return context.WithValue(ctx, modelProviderContextKey{}, provider)
-}
-
-// ModelProviderFromContext returns the provider installed by ContextWithModelProvider, or nil.
-func ModelProviderFromContext(ctx context.Context) *ModelProvider {
-	provider, _ := ctx.Value(modelProviderContextKey{}).(*ModelProvider)
-	return provider
 }

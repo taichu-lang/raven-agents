@@ -95,7 +95,7 @@ func (s *ChatService) genConversationTitle(
 	bus event.Bus,
 ) *TitleGeneration {
 	gen := &TitleGeneration{}
-	provider := s.router.Pick(model)
+	provider := s.router.Pick(ctx, model)
 
 	if c.Title == "" {
 		gen.done.Add(1)

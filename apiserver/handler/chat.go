@@ -45,8 +45,8 @@ func (h *ChatHandler) chat(c *gin.Context) {
 	request.ConversationID = id
 	h.logger.Debug("accept chat message", "conversation_id", id, "message", request)
 
-	userID, _ := middlewares.UserIDFromContext(c)
 	ctx := c.Request.Context()
+	userID, _ := middlewares.UserIDFromContext(ctx)
 	events, err := h.service.Chat(ctx, &request, userID)
 	if err != nil {
 		status := http.StatusInternalServerError

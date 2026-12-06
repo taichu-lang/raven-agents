@@ -15,8 +15,9 @@ func (h *ChatHandler) getConversations(c *gin.Context) {
 		return
 	}
 
-	userID, _ := middlewares.UserIDFromContext(c)
-	items, err := h.service.GetConversations(c.Request.Context(), userID, request.From, request.Limit)
+	ctx := c.Request.Context()
+	userID, _ := middlewares.UserIDFromContext(ctx)
+	items, err := h.service.GetConversations(ctx, userID, request.From, request.Limit)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, domain.ApiCodeSystem.WithError(err))
 		return

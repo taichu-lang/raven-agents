@@ -20,8 +20,8 @@ func NewChatService(
 		panic(err)
 	}
 
-	picker := application.NewDefaultProviderRouter(cfg, catalogs)
-	chatService := application.NewChatService(cfg, store.Conversation, mcpService, picker)
+	generator := application.NewDefaultGenerativeRouter(cfg, catalogs)
+	chatService := application.NewChatService(cfg, store.Conversation, mcpService, generator)
 	return chatService
 }
 

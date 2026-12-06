@@ -26,8 +26,10 @@ import (
 const EventConversationStart = "conversation.start"
 const TemplateTitlePrompt = "title.prompt"
 
-type LLMProviderRouter interface {
-	Pick(model string) *underlying.ProviderOptions
+type GenerativeProviderRouter interface {
+	// Pick defined the provider discovery, ctx is the request context, which can be used to add customized
+	// strategy.
+	Pick(ctx context.Context, model string) *underlying.ProviderOptions
 }
 
 type ChatService struct {
@@ -39,14 +41,14 @@ type ChatService struct {
 	promptTemplate  *template.Template
 	models          map[string]*underlying.Catalog
 	mcp             *MCPService
-	router          LLMProviderRouter
+	router          GenerativeProviderRouter
 }
 
 func NewChatService(
 	cfg *configs.Config,
 	store *infrastructure.ConversationStore,
 	mcpService *MCPService,
-	router LLMProviderRouter,
+	router GenerativeProviderRouter,
 ) *ChatService {
 	temp, err := template.New(TemplateTitlePrompt).Parse(cfg.Prompt.TitleGen)
 	if err != nil {
@@ -80,7 +82,7 @@ func (s *ChatService) Chat(
 		req.Model = s.cfg.DefaultModel
 	}
 
-	provider := s.router.Pick(req.Model)
+	provider := s.router.Pick(ctx, req.Model)
 	if provider == nil {
 		return nil, fmt.Errorf("model [%s] does not support", req.Model)
 	}
@@ -224,7 +226,10 @@ type DefaultProviderRouter struct {
 	models map[string]*underlying.Catalog
 }
 
-func NewDefaultProviderRouter(cfg *configs.Config, catalogs configs.ModelCatalogSlice) *DefaultProviderRouter {
+func NewDefaultGenerativeRouter(
+	cfg *configs.Config,
+	catalogs configs.ModelCatalogSlice,
+) *DefaultProviderRouter {
 	models := make(map[string]*underlying.Catalog)
 	for _, catalog := range catalogs {
 		models[catalog.ID] = catalog
@@ -236,7 +241,7 @@ func NewDefaultProviderRouter(cfg *configs.Config, catalogs configs.ModelCatalog
 	}
 }
 
-func (r *DefaultProviderRouter) Pick(model string) *underlying.ProviderOptions {
+func (r *DefaultProviderRouter) Pick(_ context.Context, model string) *underlying.ProviderOptions {
 	catalog, ok := r.models[model]
 	if !ok {
 		return nil
