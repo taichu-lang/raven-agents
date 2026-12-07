@@ -7,7 +7,6 @@ import (
 	"log/slog"
 	"path"
 	"strconv"
-	"text/template"
 
 	"github.com/google/uuid"
 	"github.com/taichu-lang/raven-agents/agent"
@@ -24,7 +23,6 @@ import (
 )
 
 const EventConversationStart = "conversation.start"
-const TemplateTitlePrompt = "title.prompt"
 
 type GenerativeProviderRouter interface {
 	// Pick defined the provider discovery, ctx is the request context, which can be used to add customized
@@ -38,10 +36,10 @@ type ChatService struct {
 	store           *infrastructure.ConversationStore
 	skillsDir       string
 	sandboxProvider sandbox.Provider
-	promptTemplate  *template.Template
 	models          map[string]*underlying.Catalog
 	mcp             *MCPService
 	router          GenerativeProviderRouter
+	prompt          *PromptTemplate
 }
 
 func NewChatService(
@@ -50,10 +48,7 @@ func NewChatService(
 	mcpService *MCPService,
 	router GenerativeProviderRouter,
 ) *ChatService {
-	temp, err := template.New(TemplateTitlePrompt).Parse(cfg.Prompt.TitleGen)
-	if err != nil {
-		panic(err)
-	}
+	prompt := NewPromptTemplate(cfg.Prompt.TitleGen)
 
 	return &ChatService{
 		cfg:             cfg,
@@ -61,9 +56,9 @@ func NewChatService(
 		store:           store,
 		skillsDir:       path.Join(cfg.AppDir, ".agents", "skills"),
 		sandboxProvider: local.NewProvider(),
-		promptTemplate:  temp,
 		mcp:             mcpService,
 		router:          router,
+		prompt:          prompt,
 	}
 }
 
@@ -130,7 +125,7 @@ func (s *ChatService) Chat(
 		options.Middlewares = append(options.Middlewares, source.WithMiddlewares(ctx, mc)...)
 	}
 
-	// The MCP tools are deferred: they are dispatchable by name and found through the tool search, but never
+	// The MCP tools are deferred: they are dispatch-able by name and found through the tool search, but never
 	// advertised in the tools param. They are registered before the agent is built, as the tool search entry is
 	// broadcast only while the registry has deferred tools.
 	registry := tool.NewToolRegistry(nil)
@@ -206,7 +201,7 @@ func (s *ChatService) runTurn(
 	messages = append(messages, underlying.NewMessage(
 		underlying.RoleUser,
 		underlying.MessageContents{
-			underlying.NewTextContent(req.Text),
+			underlying.NewTextContent(s.renderUserInput(req)),
 		},
 	))
 	for _, skill := range skills {
@@ -221,43 +216,21 @@ func (s *ChatService) runTurn(
 	return a.Run(ctx, messages)
 }
 
-type DefaultProviderRouter struct {
-	cfg    *configs.Config
-	models map[string]*underlying.Catalog
-}
-
-func NewDefaultGenerativeRouter(
-	cfg *configs.Config,
-	catalogs configs.ModelCatalogSlice,
-) *DefaultProviderRouter {
-	models := make(map[string]*underlying.Catalog)
-	for _, catalog := range catalogs {
-		models[catalog.ID] = catalog
+func (s *ChatService) renderUserInput(req *domain.ChatRequest) string {
+	if len(req.Metadata.Selections) == 0 {
+		return req.Text
 	}
 
-	return &DefaultProviderRouter{
-		cfg:    cfg,
-		models: models,
+	if prompt, err := s.prompt.RenderSelection(req.Text, req.Metadata.Selections); err != nil {
+		s.logger.Error(
+			"failed to render prompt for user selections",
+			"err",
+			err,
+			"selections",
+			req.Metadata.Selections,
+		)
+		return req.Text
+	} else {
+		return prompt
 	}
-}
-
-func (r *DefaultProviderRouter) Pick(_ context.Context, model string) *underlying.ProviderOptions {
-	catalog, ok := r.models[model]
-	if !ok {
-		return nil
-	}
-
-	for _, p := range r.cfg.Providers {
-		if p.Name == catalog.Lab {
-			return &underlying.ProviderOptions{
-				ApiKey:       p.ApiKey,
-				ChatURL:      p.ChatURL,
-				Instructions: r.cfg.Instructions,
-				Catalog:      catalog,
-				Alias:        p.GetAlias(model),
-			}
-		}
-	}
-
-	return nil
 }

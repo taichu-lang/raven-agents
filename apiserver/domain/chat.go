@@ -3,7 +3,8 @@ package domain
 import "github.com/taichu-lang/raven-agents/agent/skill"
 
 type ChatRequestMeta struct {
-	Skills []skill.Skill `json:"skills,omitzero"`
+	Skills     []skill.Skill `json:"skills,omitzero"`
+	Selections []string      `json:"selections,omitzero"`
 }
 
 type Resumption struct {

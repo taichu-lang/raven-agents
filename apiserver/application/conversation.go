@@ -1,7 +1,6 @@
 package application
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"sync"
@@ -95,23 +94,20 @@ func (s *ChatService) genConversationTitle(
 	bus event.Bus,
 ) *TitleGeneration {
 	gen := &TitleGeneration{}
-	provider := s.router.Pick(ctx, model)
 
 	if c.Title == "" {
 		gen.done.Add(1)
-		runner := generative.NewRunner(provider)
-
-		var prompt bytes.Buffer
-		if err := s.promptTemplate.Execute(&prompt, map[string]interface{}{
-			"UserInput": text,
-		}); err != nil {
+		prompt, err := s.prompt.RenderTitle(text)
+		if err != nil {
 			s.logger.Warn("failed to build prompt for title generation", "err", err)
 			gen.done.Done()
 			return gen
 		}
 
 		go func() {
-			title := gen.generate(ctx, runner, prompt.String())
+			provider := s.router.Pick(ctx, model)
+			runner := generative.NewRunner(provider)
+			title := gen.generate(ctx, runner, prompt)
 			if title != "" {
 				if err := s.store.UpdateTitle(ctx, c.ID, title); err != nil {
 					s.logger.Warn("database error", "err", err)
