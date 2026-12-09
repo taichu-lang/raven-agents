@@ -124,5 +124,20 @@
     "limit": { "context": 1000000, "output": 131072 },
     "protocols": ["responses", "claude"],
     "lab": "qwen"
+  },
+  {
+    "id": "gpt-image-2",
+    "name": "GPT Image 2",
+    "description": "Image generation and editing",
+    "family": "gpt-image",
+    "reasoning": false,
+    "modalities": {
+      "input": ["text", "image"],
+      "output": ["image"]
+    },
+    "limit": { "context": 0, "output": 0 },
+    "protocols": ["responses"],
+    "lab": "openai",
+    "image_streaming": true
   }
 ]

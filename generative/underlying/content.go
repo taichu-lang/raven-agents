@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
 )
@@ -156,6 +157,11 @@ type ToolResultContent struct {
 	Name       string `json:"name,omitzero"`
 	Result     string `json:"result"`
 	IsError    bool   `json:"is_error,omitzero"`
+
+	// Media holds the media the tool produced, ex: the images of the image generation tool. Result stays the text
+	// the model reads; how the media reach the model is left to the media middleware, as most providers only
+	// accept text in tool results.
+	Media []*MediaContent `json:"media,omitzero"`
 }
 
 func NewToolResultContent(toolCallID, name, result string, isError bool) *ToolResultContent {
@@ -217,12 +223,38 @@ func (r *ReasoningContent) MarshalJSON() ([]byte, error) {
 	return json.Marshal(tmp)
 }
 
+// MediaURIScheme prefixes the URI of a media of the media library: raven-file://<media_id>. Messages keep the
+// reference only; the bytes are resolved through a MediaStore when the media is sent to a model.
+const MediaURIScheme = "raven-file://"
+
 // MediaContent carries one media payload. Exactly one of URI and Data is set: URI points at the media (an
-// http(s) or data url), Data holds the raw bytes.
+// http(s) url, a data url, or a media library reference), Data holds the raw bytes.
 type MediaContent struct {
 	MediaType MediaType `json:"media_type"`
 	URI       string    `json:"uri,omitzero"`
 	Data      []byte    `json:"data,omitzero"`
+
+	// Alt describes the media in text, ex: the prompt of a generated image. It stands in for the media when the
+	// media cannot be shown to a model.
+	Alt string `json:"alt,omitzero"`
+
+	// URL is where a client loads a media library reference from. It is set on the copies presented to clients
+	// only, and never stored.
+	URL string `json:"url,omitzero"`
+}
+
+// NewMediaReference references the media id of the media library.
+func NewMediaReference(id string, media MediaType, alt string) *MediaContent {
+	return &MediaContent{
+		MediaType: media,
+		URI:       MediaURIScheme + id,
+		Alt:       alt,
+	}
+}
+
+// MediaID returns the media library id the content references, if it is a reference.
+func (m *MediaContent) MediaID() (string, bool) {
+	return strings.CutPrefix(m.URI, MediaURIScheme)
 }
 
 func NewMediaContentFromURI(media MediaType, uri string) *MediaContent {
@@ -266,8 +298,14 @@ func (s *MediaContent) Validate() error {
 	return nil
 }
 
+// ImageURI returns the url a provider can read the image from: the uri, or a data url of the bytes. A media
+// library reference has no such url until it is resolved, so it yields an empty string.
 func (s *MediaContent) ImageURI() string {
 	if !s.MediaType.Image() {
+		return ""
+	}
+
+	if _, ok := s.MediaID(); ok {
 		return ""
 	}
 

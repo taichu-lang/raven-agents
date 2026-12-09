@@ -14,6 +14,7 @@ type Store struct {
 	Conversation *ConversationStore
 	Skill        *SkillStore
 	MCP          *MCPStore
+	Media        *MediaStore
 }
 
 func NewStore(cfg *database.StoreConfig) *Store {
@@ -45,6 +46,7 @@ func NewStore(cfg *database.StoreConfig) *Store {
 		Conversation: NewConversationStore(db, logger),
 		Skill:        NewSkillStore(db, logger),
 		MCP:          NewMCPStore(db, logger),
+		Media:        NewMediaStore(db, logger),
 	}
 }
 

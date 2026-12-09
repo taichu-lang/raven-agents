@@ -1,5 +1,17 @@
 package underlying
 
+import "slices"
+
+// ModelKind is the main model the conversation used.
+type ModelKind string
+
+const (
+	// ModelKindText represents the model output is only 'text'.
+	ModelKindText ModelKind = "text"
+	// ModelKindImage represents the model output contains 'image'.
+	ModelKindImage ModelKind = "image"
+)
+
 type ReasoningOption struct {
 	Type   string   `json:"type"   yaml:"type"`
 	Values []string `json:"values" yaml:"values"`
@@ -29,4 +41,20 @@ type Catalog struct {
 	Limit            Limit             `json:"limit"                      yaml:"limit"`
 	Protocols        []Protocol        `json:"protocols"                  yaml:"protocols"`
 	Lab              string            `json:"lab,omitempty"              yaml:"lab,omitempty"`
+
+	// Whether the model supports stream generation.
+	Streaming bool `json:"streaming,omitzero" yaml:"streaming,omitempty"`
+}
+
+// AcceptsImage reports whether the model takes images as input.
+func (c *Catalog) AcceptsImage() bool {
+	return slices.Contains(c.Modalities.Input, "image")
+}
+
+func (c *Catalog) Kind() ModelKind {
+	if slices.Contains(c.Modalities.Output, "image") {
+		return ModelKindImage
+	}
+
+	return ModelKindText
 }

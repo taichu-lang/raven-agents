@@ -121,6 +121,107 @@ task apiserver
 想配合前端试用，可以使用配套 UI [raven-ai](https://github.com/taichu-lang/raven-ai)，
 它已针对当前 agent 做了适配。
 
+## 图片生成与媒体存储
+
+Agent 有两条图片生成路径：
+
+- **图片模式（image mode）** —— 主模型就是图片模型：agent 把用户最新的消息交给它，生成的图片作为
+  assistant 消息返回。
+- **对话模式（chat mode）** —— 对话模型调用内置的 `image_generation` 工具，由工具在背后运行图片模型。
+
+两条路径都会把生成的图片写入媒体库：图片字节存放在 S3 兼容的对象存储中，元数据存放在数据库里。用户
+上传的附件也使用同一个存储。`configs/config.yml` 中没有 `media` 段时，图片模式、`image_generation`
+工具和附件都会被禁用。
+
+```yaml
+media:
+  # 用于签名媒体 URL 的 32 字节密钥（base64）。留空时每次启动随机生成，
+  # 重启后已签名的 URL 失效；生产环境请固定设置。
+  signing_key: "${RAVEN_MEDIA_SIGNING_KEY}"   # openssl rand -base64 32
+  max_upload_bytes: 20971520                  # 可选，默认 20 MiB
+  s3:
+    endpoint: "localhost:9000"  # host:port，不带 scheme
+    bucket: "raven-media"       # 启动时若不存在会自动创建
+    access_key: "${S3_ACCESS_KEY}"
+    secret_key: "${S3_SECRET_KEY}"
+    secure: false               # https 时设为 true
+```
+
+任何 S3 兼容存储都可以（MinIO、RustFS、AWS S3 等）。本地开发可以用下面这份 compose 文件启动
+Postgres 和 RustFS：
+
+```yaml
+# docker-compose.dev.yml
+networks:
+  raven:
+    driver: bridge
+
+services:
+  db:
+    image: postgres:16
+    restart: always
+    container_name: raven_db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-raven}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-raven@ai}
+      POSTGRES_DB: raven
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./db:/var/lib/postgresql/data
+      - ./init-scripts:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -d raven -U ${POSTGRES_USER:-raven}"]
+      interval: 1s
+      timeout: 5s
+      retries: 10
+    networks:
+      - raven
+
+  rustfs:
+    image: rustfs/rustfs:latest
+    restart: always
+    container_name: rustfs
+    command: /data
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-raven}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-raven@ai}
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_OBS_LOGGER_LEVEL: "error"
+      RUSTFS_OBS_LOG_DIRECTORY: "/var/log/rustfs/"
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - ./rustfs/data:/data
+      - ./rustfs/log:/var/log/rustfs
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:9000/health"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+    networks:
+      - raven
+```
+
+启动：
+
+```sh
+docker compose -f docker-compose.dev.yml up -d
+```
+
+它把 Postgres 暴露在 `5432`，RustFS 暴露在 `9000`（控制台为 `9001`），默认账号密码都是
+`raven` / `raven@ai`。把配置里的 `store` 和 `media.s3` 指向这些端口并使用同样的账号密码，然后导出
+对应的密钥：
+
+```sh
+export S3_ACCESS_KEY=raven
+export S3_SECRET_KEY=raven@ai
+export RAVEN_MEDIA_SIGNING_KEY=$(openssl rand -base64 32)
+```
+
 ## 示例
 
 大部分示例通过 `OPENAI_APIKEY` / `OPENAI_API` 读取 provider 配置；对接网关的示例使用

@@ -121,6 +121,108 @@ relative to the working directory). The server listens on `http://localhost:8001
 To try it out with a frontend, use the companion UI
 [raven-ai](https://github.com/taichu-lang/raven-ai), which is adapted for this agent.
 
+## Image generation and media storage
+
+The agent produces images in two ways:
+
+- **Image mode** — the main model is an image model: the agent sends it the latest user message and returns
+  the generated image as an assistant message.
+- **Chat mode** — the chat model calls the builtin `image_generation` tool, which runs the image model behind
+  the scenes.
+
+Both paths save every image to the media library: the bytes go to an S3-compatible object store and the
+metadata to the database. Uploaded attachments use the same store. Without a `media` section in
+`configs/config.yml`, image mode, the `image_generation` tool and attachments are disabled.
+
+```yaml
+media:
+  # base64 encoded 32 byte key signing the media urls. An empty key is generated
+  # randomly at startup, so signed urls expire on restart; set it in production.
+  signing_key: "${RAVEN_MEDIA_SIGNING_KEY}"   # openssl rand -base64 32
+  max_upload_bytes: 20971520                  # optional, defaults to 20 MiB
+  s3:
+    endpoint: "localhost:9000"  # host:port, no scheme
+    bucket: "raven-media"       # created on startup when missing
+    access_key: "${S3_ACCESS_KEY}"
+    secret_key: "${S3_SECRET_KEY}"
+    secure: false               # true for https
+```
+
+Any S3-compatible store works (MinIO, RustFS, AWS S3, ...). For local development, this compose file
+starts Postgres and RustFS:
+
+```yaml
+# docker-compose.dev.yml
+networks:
+  raven:
+    driver: bridge
+
+services:
+  db:
+    image: postgres:16
+    restart: always
+    container_name: raven_db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-raven}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-raven@ai}
+      POSTGRES_DB: raven
+    ports:
+      - "5432:5432"
+    volumes:
+      - ./db:/var/lib/postgresql/data
+      - ./init-scripts:/docker-entrypoint-initdb.d
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -d raven -U ${POSTGRES_USER:-raven}"]
+      interval: 1s
+      timeout: 5s
+      retries: 10
+    networks:
+      - raven
+
+  rustfs:
+    image: rustfs/rustfs:latest
+    restart: always
+    container_name: rustfs
+    command: /data
+    environment:
+      RUSTFS_ACCESS_KEY: ${RUSTFS_ACCESS_KEY:-raven}
+      RUSTFS_SECRET_KEY: ${RUSTFS_SECRET_KEY:-raven@ai}
+      RUSTFS_ADDRESS: ":9000"
+      RUSTFS_CONSOLE_ADDRESS: ":9001"
+      RUSTFS_CONSOLE_ENABLE: "true"
+      RUSTFS_OBS_LOGGER_LEVEL: "error"
+      RUSTFS_OBS_LOG_DIRECTORY: "/var/log/rustfs/"
+    ports:
+      - "9000:9000"
+      - "9001:9001"
+    volumes:
+      - ./rustfs/data:/data
+      - ./rustfs/log:/var/log/rustfs
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://127.0.0.1:9000/health"]
+      interval: 2s
+      timeout: 5s
+      retries: 15
+    networks:
+      - raven
+```
+
+Start it with:
+
+```sh
+docker compose -f docker-compose.dev.yml up -d
+```
+
+It exposes Postgres on `5432` and RustFS on `9000` (`9001` for the console), both defaulting to
+`raven` / `raven@ai`. Point `store` and `media.s3` at those ports with the same credentials, and
+export the keys:
+
+```sh
+export S3_ACCESS_KEY=raven
+export S3_SECRET_KEY=raven@ai
+export RAVEN_MEDIA_SIGNING_KEY=$(openssl rand -base64 32)
+```
+
 ## Examples
 
 Most examples read the provider configuration from `OPENAI_APIKEY` / `OPENAI_API`; examples

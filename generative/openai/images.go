@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"regexp"
+	"time"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/taichu-lang/raven-agents/generative/underlying"
@@ -83,10 +84,21 @@ func (p *Provider) GenImage(
 	}
 	defer resp.Body.Close()
 
+	t1 := time.Now()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("failed to read response body, %w", err)
+	}
+	d1 := time.Since(t1)
+	p.logger.Debug("GenImage::read body", "duration", d1.Milliseconds())
+
 	var response openai.ImagesResponse
-	if err := json.NewDecoder(resp.Body).Decode(&response); err != nil {
+	t2 := time.Now()
+	if err := json.Unmarshal(body, &response); err != nil {
 		return nil, fmt.Errorf("decode image generation response: %w", err)
 	}
+	d2 := time.Since(t2)
+	p.logger.Debug("GenImage::unmarshal", "duration", d2.Milliseconds())
 
 	result := &underlying.ImageResult{Images: make([]*underlying.MediaContent, 0, len(response.Data))}
 	for _, item := range response.Data {
@@ -204,7 +216,7 @@ func (p *Provider) buildImageRequestBody(
 	}
 
 	base := imageBaseRequest{
-		Model:         p.options.Catalog.ID,
+		Model:         p.modelID(),
 		Prompt:        req.Prompt,
 		N:             req.Count,
 		Size:          size,

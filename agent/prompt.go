@@ -20,6 +20,7 @@ func init() {
 		ToolNameQuestion,
 		ToolNameWebFetch,
 		ToolNameWebSearch,
+		ToolNameImageGeneration,
 		underlying.ToolSearchToolName,
 	}
 	for _, key := range keys {

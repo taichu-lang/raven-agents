@@ -66,7 +66,7 @@ func main() {
 
 	a := agent.New(bus, tool.NewToolRegistry(nil), &agent.AgentOptions{
 		Name: "middleware-injection",
-		LLM: &underlying.ProviderOptions{
+		Generator: &underlying.ProviderOptions{
 			ApiKey:       os.Getenv("OPENAI_APIKEY"),
 			ChatURL:      fmt.Sprintf("%s/v1/responses", os.Getenv("OPENAI_API")),
 			Instructions: "You are a helpful assistant!",

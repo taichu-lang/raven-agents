@@ -288,6 +288,11 @@ func inputContentFromAssistant(
 			},
 		})
 
+	// The api rejects images in assistant messages; the media middleware lifts them into a user message, so an
+	// image left here is dropped rather than failing the request.
+	case *underlying.MediaContent:
+		return inputs
+
 	default:
 		panic("unsupported message content")
 	}

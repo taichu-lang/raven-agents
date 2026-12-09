@@ -133,7 +133,7 @@ func main() {
 		Name:           "harness-tool-search",
 		UserID:         "1",
 		ConversationID: uuid.NewString(),
-		LLM: &underlying.ProviderOptions{
+		Generator: &underlying.ProviderOptions{
 			ApiKey:  os.Getenv("OPENAI_APIKEY"),
 			ChatURL: fmt.Sprintf("%s/v1/responses", os.Getenv("OPENAI_API")),
 			Instructions: "You are a helpful assistant. Tools you need may not be in your tool " +

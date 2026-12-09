@@ -34,7 +34,7 @@ type AgentOptions struct {
 	ConversationID string
 	UserID         string
 	Name           string
-	LLM            *underlying.ProviderOptions
+	Generator      *underlying.ProviderOptions
 	SkillDirs      []string
 
 	// Persistent store configuration, either creating a new database connection or using the shared one.
@@ -62,6 +62,19 @@ type AgentOptions struct {
 	// MCPServers lists the MCP servers whose tools are registered as deferred tools of the registry, so the
 	// model knows there is something to search for. The list must stay constant within a turn.
 	MCPServers []MCPServerInfo
+
+	// Media is the media library of the user; nil disables image generation and leaves media references
+	// unresolved.
+	Media underlying.MediaStore
+}
+
+// Generator is the main model of the agent: the text runner in chat mode, the image runner in image mode.
+type Generator interface {
+	Run(
+		ctx context.Context,
+		messages []*underlying.Message,
+		options ...underlying.WithGenOption,
+	) underlying.ResponseStream
 }
 
 // MCPServerInfo is the model facing summary of an enabled MCP server.
@@ -79,7 +92,7 @@ type Agent struct {
 	Store         Repository
 	Sandbox       sandbox.Sandbox
 
-	generator      *generative.Runner
+	generator      Generator
 	mq             event.Bus
 	contextManager *ContextManager
 	tracer         *TraceSubscriber
@@ -94,14 +107,14 @@ func New(mq event.Bus, tools *tool.ToolRegistry, options *AgentOptions) *Agent {
 		State: &AgentState{
 			Status:         database.TurnStatusIdle,
 			StartedAt:      time.Now(),
-			Model:          options.LLM.Catalog.ID,
+			Model:          options.Generator.Catalog.ID,
 			UserID:         options.UserID,
 			ConversationID: options.ConversationID,
 		},
 		mq:           mq,
 		ToolRegistry: tools,
 		Hooks:        hook.NewRegistry(),
-		generator:    generative.NewRunner(options.LLM, options.Middlewares...),
+		generator:    newGenerator(options),
 	}
 	a.init(options)
 	return a
@@ -114,7 +127,12 @@ func (a *Agent) init(options *AgentOptions) {
 		a.Store = store
 	}
 
-	a.contextManager = NewContextManager(options.LLM, options.Compact, options.Middlewares, a.Store)
+	a.contextManager = NewContextManager(
+		options.Generator,
+		options.Compact,
+		compactionMiddlewares(options),
+		a.Store,
+	)
 
 	// As the Agent instance can be used in multi-turn conversation, ex: keep the Agent instance alive in a
 	// RunManager in a standalone environment, restore the previous turns here rather than before each turn.
@@ -148,6 +166,11 @@ func (a *Agent) init(options *AgentOptions) {
 }
 
 func (a *Agent) addBuiltinTools(options *AgentOptions) {
+	// vlm does not support tools.
+	if options.Generator.Catalog.Kind() != underlying.ModelKindText {
+		return
+	}
+
 	if a.SkillRegistry == nil {
 		panic("call this function after SkillRegistry is initialized")
 	}
@@ -170,6 +193,11 @@ func (a *Agent) addBuiltinTools(options *AgentOptions) {
 	a.ToolRegistry.Register(NewToolSearchTool(a.ToolRegistry, options.MCPServers), func() bool {
 		return a.ToolRegistry.HasDeferred()
 	})
+
+	// TODO(Leo)
+	// if options.Media != nil {
+	// 	a.ToolRegistry.Register(NewImageGenerationTool(options.Media, &options.Image), nil)
+	// }
 
 	if options.Crawler != nil {
 		registry := a.State.newAnnotationSourceRegistry()
@@ -278,12 +306,7 @@ func (a *Agent) Resume(ctx context.Context, resume []*underlying.ToolResultConte
 
 // loop iterates until the turn is done, paused for the user, or failed.
 func (a *Agent) loop(ctx context.Context) error {
-	// The system and tools prompt should keep immutable during the turn.
-	tools := a.ToolRegistry.Active()
-	opts := make([]underlying.WithGenOption, 0, len(tools))
-	for _, t := range tools {
-		opts = append(opts, underlying.WithTool(t))
-	}
+	opts := a.generationOptions()
 
 	for {
 		if a.Budget.Exceeded(a.State) {
@@ -522,7 +545,12 @@ func (a *Agent) invokeOneTool(
 		return underlying.NewToolResultContent(call.ID, call.Name, err.Error(), true)
 	}
 
-	return underlying.NewToolResultContent(call.ID, call.Name, string(encoded), false)
+	result := underlying.NewToolResultContent(call.ID, call.Name, string(encoded), false)
+	if output, ok := out.(MediaOutput); ok {
+		result.Media = output.ToolMedia()
+	}
+
+	return result
 }
 
 // restoreToolCalls rebuilds Pending and ToolCalls from the last assistant message. Pending is what the hooks
@@ -604,11 +632,11 @@ func (o *AgentOptions) validate() error {
 		return errors.New("conversation_id is required")
 	}
 
-	if o.LLM == nil {
-		return errors.New("llm options is required")
+	if o.Generator == nil {
+		return errors.New("generative options is required")
 	}
 
-	if err := o.LLM.Validate(); err != nil {
+	if err := o.Generator.Validate(); err != nil {
 		return err
 	}
 

@@ -43,7 +43,8 @@ instructions: |-
   - Do not cite sources merely because they appeared in search results if their full content was not retrieved.
   - If a statement is based on your existing knowledge rather than retrieved web content, a web citation is not required.
 
-default_model: "qwen3.8-max"
+default_text_model: "qwen3.8-max"
+default_image_model: "gpt-image-2.6-flare"
 
 providers:
   - name: qwen
@@ -103,6 +104,29 @@ prompt:
 
       User prompt:
       {{.UserInput}}
+
+# Image model of the image_generation tool when the user has no preference; any catalog model whose output
+# modality is image, ex: gpt-image-2. Its provider must declare the image endpoints, ex:
+#   providers:
+#     - name: openai
+#       api_key: "${OPENAI_API_KEY}"
+#       chat_url: "https://api.openai.com/v1/responses"
+#       image_gen_url: "https://api.openai.com/v1/images/generations"
+#       image_edit_url: "https://api.openai.com/v1/images/edits"
+# default_image_model: gpt-image-2
+
+# Media library (optional): uploads and generated images, stored in a S3 bucket. Required by the image
+# mode, the image_generation tool and attachments.
+# media:
+#   # base64 encoded 32 byte key signing the media urls, e.g. `openssl rand -base64 32`
+#   signing_key: "${RAVEN_MEDIA_SIGNING_KEY}"
+#   max_upload_bytes: 20971520
+#   s3:
+#     endpoint: "localhost:9000"
+#     bucket: "raven-media"
+#     access_key: "${S3_ACCESS_KEY}"
+#     secret_key: "${S3_SECRET_KEY}"
+#     secure: false
 
 mcp:
   # base64 encoded 32 byte key, e.g. `openssl rand -base64 32`

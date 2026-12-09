@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/taichu-lang/raven-agents/generative"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
 )
 
 // MiddlewareSource is the plugin point for injecting LLM middlewares into the agent's execution flow from
@@ -22,6 +23,7 @@ type MiddlewareContext struct {
 	UserID         int64
 	ConversationID string
 	Model          string
+	Kind           underlying.ModelKind
 }
 
 type agentMiddlewareSourcesKey struct{}

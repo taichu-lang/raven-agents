@@ -50,7 +50,9 @@ func (h *ChatHandler) chat(c *gin.Context) {
 	events, err := h.service.Chat(ctx, &request, userID)
 	if err != nil {
 		status := http.StatusInternalServerError
-		if errors.Is(err, agent.ErrSkillNotFound) {
+		if errors.Is(err, agent.ErrSkillNotFound) ||
+			errors.Is(err, application.ErrMediaUnavailable) ||
+			errors.Is(err, application.ErrInvalidChatRequest) {
 			status = http.StatusBadRequest
 		}
 
@@ -82,7 +84,7 @@ func (h *ChatHandler) chat(c *gin.Context) {
 				event.EventToolResult,
 				event.EventHumanApproval,
 				event.EventLLMReasoningDelta:
-				c.SSEvent(string(e.Name), e.Payload)
+				c.SSEvent(string(e.Name), h.service.PresentEvent(e))
 
 			case event.EventTurnEnd:
 				turn := e.Payload.(*database.TurnModel)

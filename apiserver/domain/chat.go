@@ -1,10 +1,15 @@
 package domain
 
-import "github.com/taichu-lang/raven-agents/agent/skill"
+import (
+	"github.com/taichu-lang/raven-agents/agent/skill"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
+)
 
 type ChatRequestMeta struct {
 	Skills     []skill.Skill `json:"skills,omitzero"`
 	Selections []string      `json:"selections,omitzero"`
+	// AspectRatio is one of "1:1", "3:2" or "2:3"; empty lets the model pick.
+	AspectRatio string `json:"aspect_ratio,omitzero"`
 }
 
 type Resumption struct {
@@ -13,12 +18,23 @@ type Resumption struct {
 	Answers map[string]string `json:"answers"`
 }
 
+// Attachment attaches a media of the user's media library to the message.
+type Attachment struct {
+	MediaID string `json:"media_id"`
+}
+
 type ChatRequest struct {
-	ConversationID string          `json:"-"`
-	Text           string          `json:"text,omitzero"`
-	Model          string          `json:"model"`
-	Metadata       ChatRequestMeta `json:"metadata,omitzero"`
-	Resume         *Resumption     `json:"resume,omitzero"`
+	ConversationID string               `json:"-"`
+	Kind           underlying.ModelKind `json:"kind"`
+
+	// Text might be none in resumption.
+	Text string `json:"text,omitzero"`
+
+	// Model is the main model of the turn: a chat model in chat mode, an image model in image mode.
+	Model       string          `json:"model"`
+	Attachments []Attachment    `json:"attachments,omitzero"`
+	Metadata    ChatRequestMeta `json:"metadata,omitzero"`
+	Resume      *Resumption     `json:"resume,omitzero"`
 }
 
 // ChatEvent is one frame of the chat stream. It is the only shape the client sees, the internal

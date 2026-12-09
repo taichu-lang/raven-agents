@@ -1,6 +1,8 @@
 package handler
 
 import (
+	"context"
+
 	"github.com/gin-gonic/gin"
 	"github.com/taichu-lang/raven-agents/apiserver/application"
 	"github.com/taichu-lang/raven-agents/apiserver/configs"
@@ -20,8 +22,13 @@ func NewChatService(
 		panic(err)
 	}
 
+	media, err := application.NewMediaService(context.Background(), cfg.Media, store.Media)
+	if err != nil {
+		panic(err)
+	}
+
 	generator := application.NewDefaultGenerativeRouter(cfg, catalogs)
-	chatService := application.NewChatService(cfg, store.Conversation, mcpService, generator)
+	chatService := application.NewChatService(cfg, store.Conversation, mcpService, generator, media)
 	return chatService
 }
 
@@ -42,6 +49,9 @@ func AddRouters(
 
 	chatHandler := NewChatHandler(chatService)
 	chatHandler.AddRouters(group)
+
+	mediaHandler := NewMediaHandler(chatService.Media())
+	mediaHandler.AddRouters(group)
 
 	skillService := application.NewSkillService(store.Skill)
 	skillHandler := NewSkillHandler(skillService)

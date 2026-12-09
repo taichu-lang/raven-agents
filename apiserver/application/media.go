@@ -1,0 +1,465 @@
+package application
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"image"
+	_ "image/jpeg" // registers the decoder used to read the dimensions of uploads
+	_ "image/png"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/taichu-lang/raven-agents/apiserver/configs"
+	"github.com/taichu-lang/raven-agents/apiserver/domain"
+	"github.com/taichu-lang/raven-agents/apiserver/infrastructure"
+	"github.com/taichu-lang/raven-agents/generative/underlying"
+	"github.com/taichu-lang/raven-agents/pkg/blob"
+)
+
+var (
+	// ErrMediaUnavailable is returned when the media library is not configured.
+	ErrMediaUnavailable = errors.New("media library is not available")
+
+	// ErrMediaNotFound is returned for a media that does not exist, was deleted, or belongs to another user.
+	ErrMediaNotFound = underlying.ErrMediaNotFound
+
+	ErrMediaTooLarge    = errors.New("media is too large")
+	ErrMediaUnsupported = errors.New("unsupported media type, use png, jpeg or webp")
+
+	// ErrMediaURLInvalid is returned for a content url whose signature is wrong or expired.
+	ErrMediaURLInvalid = errors.New("invalid or expired media url")
+)
+
+// mediaURLTTL is how long a signed media url stays valid.
+const mediaURLTTL = time.Hour
+
+var supportedMediaTypes = map[string]underlying.MediaType{
+	"image/png":  underlying.MediaTypeImagePNG,
+	"image/jpeg": underlying.MediaTypeImageJPG,
+	"image/webp": underlying.MediaTypeImageWebP,
+}
+
+// MediaService owns the media library: the bytes live in the object store, the records in the media table.
+// Every access is scoped to the owner, except the content route, which a signed url authorizes.
+type MediaService struct {
+	store      *infrastructure.MediaStore
+	objects    blob.ObjectStore
+	signingKey []byte
+	maxUpload  int64
+	logger     *slog.Logger
+}
+
+// NewMediaService connects the media library; it returns nil without error when the library is not configured.
+func NewMediaService(
+	ctx context.Context,
+	cfg *configs.Media,
+	store *infrastructure.MediaStore,
+) (*MediaService, error) {
+	if cfg == nil {
+		return nil, nil
+	}
+
+	objects, err := blob.NewRustFSStore(ctx, &cfg.S3)
+	if err != nil {
+		return nil, err
+	}
+
+	logger := slog.With("service", "media")
+	key, _ := base64.StdEncoding.DecodeString(cfg.SigningKey)
+	if len(key) == 0 {
+		key = make([]byte, 32)
+		_, _ = rand.Read(key)
+		logger.Warn("media.signing_key is not set, media urls will not survive a restart")
+	}
+
+	maxUpload := cfg.MaxUploadBytes
+	if maxUpload <= 0 {
+		maxUpload = configs.DefaultMaxUploadBytes
+	}
+
+	return &MediaService{
+		store:      store,
+		objects:    objects,
+		signingKey: key,
+		maxUpload:  maxUpload,
+		logger:     logger,
+	}, nil
+}
+
+// Upload stores an uploaded file in the user's library. The media type is sniffed from the bytes rather than
+// trusted from the client; a file the user already uploaded returns the existing media.
+func (s *MediaService) Upload(ctx context.Context, userID int64, body io.Reader) (*domain.Media, error) {
+	data, err := io.ReadAll(io.LimitReader(body, s.maxUpload+1))
+	if err != nil {
+		return nil, err
+	}
+
+	if int64(len(data)) > s.maxUpload {
+		return nil, ErrMediaTooLarge
+	}
+
+	mediaType, ok := supportedMediaTypes[http.DetectContentType(data)]
+	if !ok {
+		return nil, ErrMediaUnsupported
+	}
+
+	digest := sha256.Sum256(data)
+	existing, err := s.store.FindBySHA256(ctx, userID, hex.EncodeToString(digest[:]))
+	if err != nil {
+		return nil, err
+	}
+
+	if existing != nil {
+		return s.present(existing), nil
+	}
+
+	model, err := s.save(ctx, userID, data, mediaType, &infrastructure.MediaModel{
+		Source: infrastructure.MediaSourceUploaded,
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	return s.present(model), nil
+}
+
+func (s *MediaService) Get(ctx context.Context, userID int64, id string) (*domain.Media, error) {
+	model, err := s.get(ctx, userID, id)
+	if err != nil {
+		return nil, err
+	}
+
+	return s.present(model), nil
+}
+
+func (s *MediaService) List(
+	ctx context.Context,
+	userID int64,
+	req *domain.MediaPageRequest,
+) (*domain.MediaPage, error) {
+	limit := req.Limit
+	if limit <= 0 || limit > 100 {
+		limit = domain.DefaultPaginationSize
+	}
+
+	source := infrastructure.MediaSource(req.Source)
+	switch source {
+	case "", infrastructure.MediaSourceUploaded, infrastructure.MediaSourceGenerated:
+	default:
+		return nil, fmt.Errorf("unknown media source %q", req.Source)
+	}
+
+	models, err := s.store.List(ctx, userID, source, max(req.From, 0), limit)
+	if err != nil {
+		return nil, err
+	}
+
+	page := &domain.MediaPage{Items: make([]*domain.Media, 0, len(models))}
+	for _, model := range models {
+		page.Items = append(page.Items, s.present(model))
+	}
+
+	if int64(len(models)) == limit {
+		page.Next = models[len(models)-1].ID
+	}
+
+	return page, nil
+}
+
+// Delete soft deletes the media; the object is removed too, as a deleted media is never served again. Messages
+// referencing it render a placeholder.
+func (s *MediaService) Delete(ctx context.Context, userID int64, id string) error {
+	model, err := s.get(ctx, userID, id)
+	if err != nil {
+		return err
+	}
+
+	deleted, err := s.store.Delete(ctx, userID, id)
+	if err != nil {
+		return err
+	}
+
+	if !deleted {
+		return ErrMediaNotFound
+	}
+
+	if err := s.objects.Delete(ctx, model.ObjectKey); err != nil {
+		s.logger.Warn("failed to delete media object", "media_id", id, "err", err)
+	}
+
+	return nil
+}
+
+// Content opens the bytes of a media authorized by a signed url.
+func (s *MediaService) Content(ctx context.Context, id string, query url.Values) (*blob.Object, error) {
+	expires, err := strconv.ParseInt(query.Get("exp"), 10, 64)
+	signature := []byte(query.Get("sig"))
+	if err != nil || time.Now().Unix() > expires || !hmac.Equal([]byte(s.sign(id, expires)), signature) {
+		return nil, ErrMediaURLInvalid
+	}
+
+	model, err := s.store.GetByID(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+
+	if model == nil {
+		return nil, ErrMediaNotFound
+	}
+
+	object, err := s.objects.Get(ctx, model.ObjectKey)
+	if errors.Is(err, blob.ErrNotFound) {
+		return nil, ErrMediaNotFound
+	}
+
+	return object, err
+}
+
+// Reference returns the message reference of the user's media, ex: for an attachment.
+func (s *MediaService) Reference(
+	ctx context.Context,
+	userID int64,
+	id string,
+) (*underlying.MediaContent, error) {
+	model, err := s.get(ctx, userID, id)
+	if err != nil {
+		return nil, err
+	}
+
+	return underlying.NewMediaReference(model.MediaID, underlying.MediaType(model.MediaType), model.Prompt), nil
+}
+
+// ForUser binds the library to the user and conversation of a request, as the agent sees it.
+func (s *MediaService) ForUser(userID int64, conversationID string) underlying.MediaStore {
+	return &userMediaStore{service: s, userID: userID, conversationID: conversationID}
+}
+
+// SignedURL is the url a client loads the media content from, without auth header: the signature is the
+// credential. It is relative to the api server.
+func (s *MediaService) SignedURL(id string) string {
+	expires := time.Now().Add(mediaURLTTL).Unix()
+	return fmt.Sprintf(
+		"/api/v1/media/%s/content?exp=%d&sig=%s", url.PathEscape(id), expires, s.sign(id, expires))
+}
+
+func (s *MediaService) sign(id string, expires int64) string {
+	mac := hmac.New(sha256.New, s.signingKey)
+	fmt.Fprintf(mac, "%s:%d", id, expires)
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+func (s *MediaService) get(ctx context.Context, userID int64, id string) (*infrastructure.MediaModel, error) {
+	model, err := s.store.Get(ctx, userID, id)
+	if err != nil {
+		return nil, err
+	}
+
+	if model == nil {
+		return nil, ErrMediaNotFound
+	}
+
+	return model, nil
+}
+
+func (s *MediaService) load(ctx context.Context, userID int64, id string) (*underlying.MediaContent, error) {
+	model, err := s.get(ctx, userID, id)
+	if err != nil {
+		return nil, err
+	}
+
+	object, err := s.objects.Get(ctx, model.ObjectKey)
+	if errors.Is(err, blob.ErrNotFound) {
+		return nil, ErrMediaNotFound
+	}
+
+	if err != nil {
+		return nil, err
+	}
+	defer object.Body.Close()
+
+	data, err := io.ReadAll(object.Body)
+	if err != nil {
+		return nil, err
+	}
+
+	media := underlying.NewMediaContentFromData(underlying.MediaType(model.MediaType), data)
+	media.Alt = model.Prompt
+	return media, nil
+}
+
+// save puts the bytes in the object store, then records the media; the record fields not derived from the bytes
+// come with template.
+func (s *MediaService) save(
+	ctx context.Context,
+	userID int64,
+	data []byte,
+	mediaType underlying.MediaType,
+	template *infrastructure.MediaModel,
+) (*infrastructure.MediaModel, error) {
+	digest := sha256.Sum256(data)
+	id := "med_" + hex.EncodeToString(randomBytes(16))
+	model := *template
+	model.MediaID = id
+	model.UserID = userID
+	model.MediaType = string(mediaType)
+	model.Size = int64(len(data))
+	model.ObjectKey = fmt.Sprintf("%d/%s", userID, id)
+	model.SHA256 = hex.EncodeToString(digest[:])
+	if config, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
+		model.Width, model.Height = config.Width, config.Height
+	}
+
+	err := s.objects.Put(ctx, model.ObjectKey, bytes.NewReader(data), model.Size, model.MediaType)
+	if err != nil {
+		return nil, fmt.Errorf("store media object: %w", err)
+	}
+
+	if err := s.store.Create(ctx, &model); err != nil {
+		if err := s.objects.Delete(context.WithoutCancel(ctx), model.ObjectKey); err != nil {
+			s.logger.Warn("failed to remove the object of an unrecorded media", "media_id", id, "err", err)
+		}
+
+		return nil, err
+	}
+
+	return &model, nil
+}
+
+func (s *MediaService) present(model *infrastructure.MediaModel) *domain.Media {
+	return &domain.Media{
+		ID:                   model.MediaID,
+		Source:               string(model.Source),
+		MediaType:            model.MediaType,
+		Size:                 model.Size,
+		Width:                model.Width,
+		Height:               model.Height,
+		Prompt:               model.Prompt,
+		OriginConversationID: model.OriginConversationID,
+		URL:                  s.SignedURL(model.MediaID),
+		CreatedAt:            model.CreatedAt,
+	}
+}
+
+func randomBytes(n int) []byte {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return b
+}
+
+// userMediaStore is the media library of one user, as the agent of one request sees it.
+type userMediaStore struct {
+	service        *MediaService
+	userID         int64
+	conversationID string
+}
+
+func (u *userMediaStore) Load(ctx context.Context, id string) (*underlying.MediaContent, error) {
+	return u.service.load(ctx, u.userID, id)
+}
+
+func (u *userMediaStore) Save(
+	ctx context.Context,
+	media *underlying.MediaContent,
+	meta *underlying.MediaMeta,
+) (*underlying.MediaContent, error) {
+	if !media.MediaType.Image() || len(media.Data) == 0 {
+		return nil, fmt.Errorf("cannot save media of type %q without bytes", media.MediaType)
+	}
+
+	template := &infrastructure.MediaModel{
+		Source:               infrastructure.MediaSourceGenerated,
+		OriginConversationID: u.conversationID,
+	}
+	if meta != nil {
+		template.Prompt = meta.Prompt
+		template.OriginMessageID = meta.MessageID
+	}
+
+	model, err := u.service.save(ctx, u.userID, media.Data, media.MediaType, template)
+	if err != nil {
+		return nil, err
+	}
+
+	return underlying.NewMediaReference(model.MediaID, media.MediaType, model.Prompt), nil
+}
+
+// PresentMessages returns the messages with a signed url on every media reference, for clients. Messages
+// holding references are copied, so the url never reaches the stored history or the agent's context.
+func (s *MediaService) PresentMessages(messages []*underlying.Message) []*underlying.Message {
+	if s == nil {
+		return messages
+	}
+
+	presented := make([]*underlying.Message, 0, len(messages))
+	for _, message := range messages {
+		presented = append(presented, s.PresentMessage(message))
+	}
+
+	return presented
+}
+
+// PresentMessage is PresentMessages for one message.
+func (s *MediaService) PresentMessage(message *underlying.Message) *underlying.Message {
+	if s == nil || message == nil || !hasMediaReference(message) {
+		return message
+	}
+
+	contents := make(underlying.MessageContents, 0, len(message.Contents))
+	for _, content := range message.Contents {
+		switch c := content.(type) {
+		case *underlying.MediaContent:
+			contents = append(contents, s.presentMedia(c))
+		case *underlying.ToolResultContent:
+			result := *c
+			result.Media = make([]*underlying.MediaContent, 0, len(c.Media))
+			for _, media := range c.Media {
+				result.Media = append(result.Media, s.presentMedia(media))
+			}
+			contents = append(contents, &result)
+		default:
+			contents = append(contents, content)
+		}
+	}
+
+	return &underlying.Message{ID: message.ID, Role: message.Role, Contents: contents}
+}
+
+func (s *MediaService) presentMedia(media *underlying.MediaContent) *underlying.MediaContent {
+	id, ok := media.MediaID()
+	if !ok {
+		return media
+	}
+
+	presented := *media
+	presented.URL = s.SignedURL(id)
+	return &presented
+}
+
+func hasMediaReference(message *underlying.Message) bool {
+	for _, content := range message.Contents {
+		switch c := content.(type) {
+		case *underlying.MediaContent:
+			if strings.HasPrefix(c.URI, underlying.MediaURIScheme) {
+				return true
+			}
+		case *underlying.ToolResultContent:
+			if len(c.Media) > 0 {
+				return true
+			}
+		}
+	}
+
+	return false
+}

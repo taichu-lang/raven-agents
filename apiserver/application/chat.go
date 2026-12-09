@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"path"
@@ -13,7 +14,9 @@ import (
 	"github.com/taichu-lang/raven-agents/agent/skill"
 	"github.com/taichu-lang/raven-agents/apiserver/configs"
 	"github.com/taichu-lang/raven-agents/apiserver/domain"
+	"github.com/taichu-lang/raven-agents/apiserver/handler/middlewares"
 	"github.com/taichu-lang/raven-agents/apiserver/infrastructure"
+	"github.com/taichu-lang/raven-agents/generative"
 	"github.com/taichu-lang/raven-agents/generative/underlying"
 	"github.com/taichu-lang/raven-agents/pkg/event"
 	"github.com/taichu-lang/raven-agents/pkg/webcrawler"
@@ -23,6 +26,12 @@ import (
 )
 
 const EventConversationStart = "conversation.start"
+
+// maxAttachments bounds the media attached to one message.
+const maxAttachments = 8
+
+// ErrInvalidChatRequest is returned for a request whose options are malformed.
+var ErrInvalidChatRequest = errors.New("invalid chat request")
 
 type GenerativeProviderRouter interface {
 	// Pick defined the provider discovery, ctx is the request context, which can be used to add customized
@@ -40,6 +49,7 @@ type ChatService struct {
 	mcp             *MCPService
 	router          GenerativeProviderRouter
 	prompt          *PromptTemplate
+	media           *MediaService
 }
 
 func NewChatService(
@@ -47,6 +57,7 @@ func NewChatService(
 	store *infrastructure.ConversationStore,
 	mcpService *MCPService,
 	router GenerativeProviderRouter,
+	media *MediaService,
 ) *ChatService {
 	prompt := NewPromptTemplate(cfg.Prompt.TitleGen)
 
@@ -59,7 +70,13 @@ func NewChatService(
 		mcp:             mcpService,
 		router:          router,
 		prompt:          prompt,
+		media:           media,
 	}
+}
+
+// Media returns the media library, nil when it is not configured.
+func (s *ChatService) Media() *MediaService {
+	return s.media
 }
 
 // Chat runs one turn of the conversation in the background and returns the stream of events it
@@ -73,15 +90,6 @@ func (s *ChatService) Chat(
 	req *domain.ChatRequest,
 	userID int64,
 ) (<-chan *event.Event, error) {
-	if req.Model == "" {
-		req.Model = s.cfg.DefaultModel
-	}
-
-	provider := s.router.Pick(ctx, req.Model)
-	if provider == nil {
-		return nil, fmt.Errorf("model [%s] does not support", req.Model)
-	}
-
 	c, err := s.store.Get(ctx, req.ConversationID)
 	if err != nil {
 		return nil, fmt.Errorf("database error: %w", err)
@@ -97,56 +105,44 @@ func (s *ChatService) Chat(
 		}
 	}
 
+	providerContext := s.prepareProviderContext(ctx, req)
+
 	bus := event.NewMemoryBus()
 	subscription := bus.Subscribe()
 
-	titleGen := s.genConversationTitle(ctx, c, req.Text, req.Model, bus)
+	// The title is always written by the chat model: an image model cannot write text.
+	titleGen := s.genConversationTitle(ctx, c, req.Text, bus, providerContext.textProvider)
 	options := &agent.AgentOptions{
-		Name:            fmt.Sprintf("main-#%d", c.ID),
-		UserID:          strconv.FormatInt(userID, 10),
-		ConversationID:  req.ConversationID,
-		Store:           s.store.GetUnderlying(),
-		LLM:             provider,
-		SkillDirs:       []string{s.skillsDir},
-		SandboxProvider: s.sandboxProvider,
+		Name:           fmt.Sprintf("main-#%d", c.ID),
+		UserID:         strconv.FormatInt(userID, 10),
+		ConversationID: req.ConversationID,
+		Store:          s.store.GetUnderlying(),
+		Generator:      providerContext.MainProvider(),
+		SkillDirs:      []string{s.skillsDir},
 	}
-	if s.cfg.WebCrawler != nil {
-		options.Crawler = webcrawler.NewCrawler(s.cfg.WebCrawler)
+	if s.media != nil {
+		options.Media = s.media.ForUser(userID, req.ConversationID)
 	}
 
 	// Plugins installed on the request context contribute their LLM middlewares; the chat service stays unaware
 	// of what they are.
-	mc := &agent.MiddlewareContext{
-		UserID:         userID,
-		ConversationID: req.ConversationID,
-		Model:          req.Model,
-	}
-	for _, source := range agent.MiddlewareSourcesFromContext(ctx) {
-		options.Middlewares = append(options.Middlewares, source.WithMiddlewares(ctx, mc)...)
-	}
+	options.Middlewares = s.middlewares(ctx, userID, req.ConversationID, req.Model, req.Kind)
 
-	// The MCP tools are deferred: they are dispatch-able by name and found through the tool search, but never
-	// advertised in the tools param. They are registered before the agent is built, as the tool search entry is
-	// broadcast only while the registry has deferred tools.
+	// The tools only serve the chat model; the image model takes none.
 	registry := tool.NewToolRegistry(nil)
-	if s.mcp != nil {
-		servers, tools := s.mcp.Resolve(ctx, userID)
-		options.MCPServers = servers
-		for _, t := range tools {
-			registry.RegisterDeferred(t)
-		}
+	if req.Kind == underlying.ModelKindText {
+		s.addChatTools(ctx, userID, options, registry)
 	}
 
 	a := agent.New(bus, registry, options)
 
-	skills := s.resolveSkills(req.Metadata.Skills)
 	go func() {
 		// Unsubscribing closes the channel, which ends the consumer's receive loop.
 		defer func() {
 			titleGen.wait()
 			bus.Unsubscribe(subscription.ID)
 		}()
-		runErr := s.runTurn(ctx, a, req, skills)
+		runErr := s.runTurn(ctx, a, req)
 		if runErr != nil {
 			// Report the failure down the stream so that it keeps its place in the order of the events the
 			// consumer has already seen. ctx is detached because the failure is usually the cancellation
@@ -169,6 +165,52 @@ func (s *ChatService) Chat(
 	return subscription.Channel, nil
 }
 
+// middlewares collects the LLM middlewares the plugins of the request contribute for the model.
+func (s *ChatService) middlewares(
+	ctx context.Context,
+	userID int64,
+	conversationID, model string,
+	kind underlying.ModelKind,
+) []generative.Middleware {
+	mc := &agent.MiddlewareContext{
+		UserID:         userID,
+		ConversationID: conversationID,
+		Model:          model,
+		Kind:           kind,
+	}
+
+	middlewares := make([]generative.Middleware, 0)
+	for _, source := range agent.MiddlewareSourcesFromContext(ctx) {
+		middlewares = append(middlewares, source.WithMiddlewares(ctx, mc)...)
+	}
+
+	return middlewares
+}
+
+// addChatTools wires the execution tools of the chat model: sandbox, web crawler, and the MCP tools.
+func (s *ChatService) addChatTools(
+	ctx context.Context,
+	userID int64,
+	options *agent.AgentOptions,
+	registry *tool.ToolRegistry,
+) {
+	options.SandboxProvider = s.sandboxProvider
+	if s.cfg.WebCrawler != nil {
+		options.Crawler = webcrawler.NewCrawler(s.cfg.WebCrawler)
+	}
+
+	// The MCP tools are deferred: they are dispatch-able by name and found through the tool search, but never
+	// advertised in the tools param. They are registered before the agent is built, as the tool search entry is
+	// broadcast only while the registry has deferred tools.
+	if s.mcp != nil {
+		servers, tools := s.mcp.Resolve(ctx, userID)
+		options.MCPServers = servers
+		for _, t := range tools {
+			registry.RegisterDeferred(t)
+		}
+	}
+}
+
 func (s *ChatService) resolveSkills(skills []skill.Skill) []string {
 	names := make([]string, 0, len(skills))
 	for _, selected := range skills {
@@ -184,7 +226,6 @@ func (s *ChatService) runTurn(
 	ctx context.Context,
 	a *agent.Agent,
 	req *domain.ChatRequest,
-	skills []string,
 ) error {
 	if req.Resume != nil {
 		answers, err := json.Marshal(req.Resume.Answers)
@@ -197,13 +238,28 @@ func (s *ChatService) runTurn(
 		})
 	}
 
+	// The image model reads the text as its prompt, so it is passed as typed.
+	text := req.Text
+	skills := make([]string, 0)
+	if req.Kind == underlying.ModelKindText {
+		text = s.renderUserInput(req)
+		skills = s.resolveSkills(req.Metadata.Skills)
+	}
+
+	contents := underlying.MessageContents{underlying.NewTextContent(text)}
+
+	userID, _ := middlewares.UserIDFromContext(ctx)
+	attachments, err := s.resolveAttachments(ctx, userID, req.Attachments)
+	if err != nil {
+		return err
+	}
+
+	for _, attachment := range attachments {
+		contents = append(contents, attachment)
+	}
+
 	messages := make([]*underlying.Message, 0, 1+len(skills))
-	messages = append(messages, underlying.NewMessage(
-		underlying.RoleUser,
-		underlying.MessageContents{
-			underlying.NewTextContent(s.renderUserInput(req)),
-		},
-	))
+	messages = append(messages, underlying.NewMessage(underlying.RoleUser, contents))
 	for _, skill := range skills {
 		messages = append(messages, underlying.NewMessage(
 			underlying.RoleUser,
@@ -232,5 +288,103 @@ func (s *ChatService) renderUserInput(req *domain.ChatRequest) string {
 		return req.Text
 	} else {
 		return prompt
+	}
+}
+
+type ProviderContext struct {
+	kind          underlying.ModelKind
+	textModel     string
+	textProvider  *underlying.ProviderOptions
+	imageModel    string
+	imageProvider *underlying.ProviderOptions
+}
+
+func (p *ProviderContext) MainProvider() *underlying.ProviderOptions {
+	if p.kind == underlying.ModelKindText {
+		return p.textProvider
+	}
+
+	return p.imageProvider
+}
+
+func (s *ChatService) prepareProviderContext(
+	ctx context.Context,
+	req *domain.ChatRequest,
+) *ProviderContext {
+	context := &ProviderContext{
+		kind: req.Kind,
+	}
+
+	switch req.Kind {
+	case underlying.ModelKindText:
+		if req.Model == "" {
+			context.textModel = s.cfg.DefaultTextModel
+		} else {
+			context.textModel = req.Model
+		}
+
+		context.imageModel = s.cfg.DefaultImageModel
+	case underlying.ModelKindImage:
+		if req.Model == "" {
+			context.imageModel = s.cfg.DefaultImageModel
+		} else {
+			context.imageModel = req.Model
+		}
+
+		context.textModel = s.cfg.DefaultTextModel
+	}
+
+	context.imageProvider = s.router.Pick(ctx, context.imageModel)
+	context.textProvider = s.router.Pick(ctx, context.textModel)
+	return context
+}
+
+// resolveAttachments turns the attached media ids into message references; each media must belong to the user.
+func (s *ChatService) resolveAttachments(
+	ctx context.Context,
+	userID int64,
+	attachments []domain.Attachment,
+) ([]*underlying.MediaContent, error) {
+	if len(attachments) == 0 {
+		return nil, nil
+	}
+
+	if s.media == nil {
+		return nil, ErrMediaUnavailable
+	}
+
+	if len(attachments) > maxAttachments {
+		return nil, fmt.Errorf("%w: at most %d attachments", ErrInvalidChatRequest, maxAttachments)
+	}
+
+	references := make([]*underlying.MediaContent, 0, len(attachments))
+	for _, attachment := range attachments {
+		reference, err := s.media.Reference(ctx, userID, attachment.MediaID)
+		if errors.Is(err, ErrMediaNotFound) {
+			return nil, fmt.Errorf("%w: attachment %q not found", ErrInvalidChatRequest, attachment.MediaID)
+		}
+
+		if err != nil {
+			return nil, err
+		}
+
+		references = append(references, reference)
+	}
+
+	return references, nil
+}
+
+// PresentEvent returns the payload of a chat stream event as clients see it: the media references of its
+// messages carry a signed url. The agent's own messages are left untouched.
+func (s *ChatService) PresentEvent(e *event.Event) any {
+	switch payload := e.Payload.(type) {
+	case *underlying.Message:
+		return s.media.PresentMessage(payload)
+	case *event.TurnStartPayload:
+		presented := *payload
+		presented.Messages = s.media.PresentMessages(payload.Messages)
+		return &presented
+	default:
+		return e.Payload
 	}
 }

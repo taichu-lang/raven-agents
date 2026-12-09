@@ -75,7 +75,7 @@ func customTool() {
 
 	a := agent.New(bus, registry, &agent.AgentOptions{
 		Name: "harness-function",
-		LLM: &underlying.ProviderOptions{
+		Generator: &underlying.ProviderOptions{
 			ApiKey:  os.Getenv("OPENAI_APIKEY"),
 			ChatURL: fmt.Sprintf("%s/v1/responses", os.Getenv("OPENAI_API")),
 			Instructions: `
@@ -131,7 +131,7 @@ func builtExecCommand() {
 
 	a := agent.New(bus, tool.NewToolRegistry(nil), &agent.AgentOptions{
 		Name: "builtin-function",
-		LLM: &underlying.ProviderOptions{
+		Generator: &underlying.ProviderOptions{
 			ApiKey:       os.Getenv("OPENAI_APIKEY"),
 			ChatURL:      fmt.Sprintf("%s/v1/responses", os.Getenv("OPENAI_API")),
 			Instructions: `You're a helpful assistant.`,

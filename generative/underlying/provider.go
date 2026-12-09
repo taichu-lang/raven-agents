@@ -70,6 +70,15 @@ type GenOptions struct {
 	OutputFormat *OutputFormatOption
 
 	Tools []tool.Tool
+
+	// Image tunes image generation; nil uses the defaults of the image model.
+	Image *ImageGenOptions
+}
+
+// ImageGenOptions are the options of an image generation run.
+type ImageGenOptions struct {
+	// AspectRatio is "1:1", "3:2" or "2:3"; empty lets the model decide.
+	AspectRatio string
 }
 
 type WithGenOption func(*GenOptions)
@@ -103,6 +112,13 @@ func WithTool(t tool.Tool) WithGenOption {
 	}
 }
 
+// WithImageOptions sets the options of an image generation run.
+func WithImageOptions(image *ImageGenOptions) WithGenOption {
+	return func(o *GenOptions) {
+		o.Image = image
+	}
+}
+
 func ApplyGenOptions(options []WithGenOption) *GenOptions {
 	opts := &GenOptions{
 		Stream: true,
@@ -115,20 +131,19 @@ func ApplyGenOptions(options []WithGenOption) *GenOptions {
 	return opts
 }
 
+// WithDefaults returns a copy of the options with the defaults filled in; nil options are all defaults, which
+// streams.
 func (o *GenOptions) WithDefaults() *GenOptions {
-	options := &GenOptions{
-		Stream: true,
+	if o == nil {
+		return &GenOptions{Stream: true}
 	}
 
-	if o.OutputFormat != nil {
-		options.OutputFormat = o.OutputFormat
+	return &GenOptions{
+		Stream:       o.Stream,
+		OutputFormat: o.OutputFormat,
+		Tools:        o.Tools,
+		Image:        o.Image,
 	}
-
-	if o.Tools != nil {
-		options.Tools = o.Tools
-	}
-
-	return options
 }
 
 // ImageStream is the pull-based stream of image generation chunks, mirroring ResponseStream. The terminal chunk

@@ -95,7 +95,7 @@ func newAgent(bus event.Bus, storePath string, conversationID string) *agent.Age
 		Name:           "context-compact",
 		UserID:         "1",
 		ConversationID: conversationID,
-		LLM: &underlying.ProviderOptions{
+		Generator: &underlying.ProviderOptions{
 			ApiKey:       os.Getenv("RAVEN_APIKEY"),
 			ChatURL:      os.Getenv("RAVEN_API"),
 			Instructions: "You are a helpful assistant!",

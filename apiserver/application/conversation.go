@@ -73,7 +73,7 @@ func (s *ChatService) GetConversation(
 			if err != nil {
 				return nil, err
 			}
-			messagesByTurn[seq] = messages
+			messagesByTurn[seq] = s.media.PresentMessages(messages)
 		}
 
 		view := &domain.ConversationView{
@@ -90,8 +90,8 @@ func (s *ChatService) genConversationTitle(
 	ctx context.Context,
 	c *infrastructure.ConversationModel,
 	text string,
-	model string,
 	bus event.Bus,
+	provider *underlying.ProviderOptions,
 ) *TitleGeneration {
 	gen := &TitleGeneration{}
 
@@ -105,7 +105,6 @@ func (s *ChatService) genConversationTitle(
 		}
 
 		go func() {
-			provider := s.router.Pick(ctx, model)
 			runner := generative.NewRunner(provider)
 			title := gen.generate(ctx, runner, prompt)
 			if title != "" {

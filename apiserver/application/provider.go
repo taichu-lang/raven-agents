@@ -38,6 +38,8 @@ func (r *DefaultProviderRouter) Pick(_ context.Context, model string) *underlyin
 			return &underlying.ProviderOptions{
 				ApiKey:       p.ApiKey,
 				ChatURL:      p.ChatURL,
+				ImageGenURL:  p.ImageGenURL,
+				ImageEditURL: p.ImageEditURL,
 				Instructions: r.cfg.Instructions,
 				Catalog:      catalog,
 				Alias:        p.GetAlias(model),

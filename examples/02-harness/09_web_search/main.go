@@ -43,7 +43,7 @@ func main() {
 
 	a := agent.New(bus, tool.NewToolRegistry(nil), &agent.AgentOptions{
 		Name: "web-search",
-		LLM: &underlying.ProviderOptions{
+		Generator: &underlying.ProviderOptions{
 			ApiKey:       os.Getenv("RAVEN_APIKEY"),
 			ChatURL:      os.Getenv("RAVEN_API"),
 			Instructions: "You are a helpful assistant!",
