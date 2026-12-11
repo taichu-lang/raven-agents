@@ -41,9 +41,9 @@ type AgentOptions struct {
 	StoreCfg *database.StoreConfig
 	Store    *bun.DB
 
-	// SandboxProvider provisions the sandbox that backs the execution tools (ex: exec-command). The provider
-	// is shared process-wide while the sandbox instance is created per agent and closed on Shutdown. When nil,
-	// the execution tools are not registered.
+	// SandboxProvider provisions the sandbox that backs the execution tools (ex: exec-command). The provider is
+	// shared process-wide while the sandbox instance is created per agent and closed on Shutdown. When nil, the
+	// execution tools are not registered.
 	SandboxProvider sandbox.Provider
 
 	// WorkDir is the working directory of the sandbox; empty means the backend default.
@@ -68,7 +68,8 @@ type AgentOptions struct {
 	Media underlying.MediaStore
 }
 
-// Generator is the main model of the agent: the text runner in chat mode, the image runner in image mode.
+// Generator is the text model of the agent, run by the agent loop. The image model is called once per turn by
+// RunImage instead.
 type Generator interface {
 	Run(
 		ctx context.Context,
@@ -93,6 +94,7 @@ type Agent struct {
 	Sandbox       sandbox.Sandbox
 
 	generator      Generator
+	image          *generative.ImageRunner
 	mq             event.Bus
 	contextManager *ContextManager
 	tracer         *TraceSubscriber
@@ -115,6 +117,7 @@ func New(mq event.Bus, tools *tool.ToolRegistry, options *AgentOptions) *Agent {
 		ToolRegistry: tools,
 		Hooks:        hook.NewRegistry(),
 		generator:    newGenerator(options),
+		image:        newImageRunner(options),
 	}
 	a.init(options)
 	return a
@@ -224,13 +227,25 @@ func (a *Agent) Shutdown(ctx context.Context) error {
 	return a.Store.Close()
 }
 
-// Run is the agent's main loop.
-func (a *Agent) Run(ctx context.Context, input []*underlying.Message) error {
+func (a *Agent) RunText(ctx context.Context, input []*underlying.Message) error {
+	if a.generator == nil {
+		return errors.New("the agent runs an image model, use RunImage")
+	}
+
 	messages, err := a.beforeUserInput(ctx, input)
 	if err != nil {
 		return err
 	}
 
+	return a.runTurn(ctx, messages, a.loop)
+}
+
+// runTurn starts a new turn with the user's messages, then runs it; the turn is saved whatever the outcome.
+func (a *Agent) runTurn(
+	ctx context.Context,
+	messages []*underlying.Message,
+	run func(ctx context.Context) error,
+) error {
 	turn, err := a.Store.AddTurn(ctx, &a.State.TurnContext, messages[0].ID)
 	if err != nil {
 		return err
@@ -250,7 +265,7 @@ func (a *Agent) Run(ctx context.Context, input []*underlying.Message) error {
 	// Add user message first, as the tool selector might depend on the latest user message.
 	a.checkpoint(ctx, messages)
 
-	return a.loop(ctx)
+	return run(ctx)
 }
 
 // Resume continues a turn that paused on a question (or approval) with the user's responses, one tool result

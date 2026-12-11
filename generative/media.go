@@ -201,7 +201,7 @@ func (m *MediaMiddleware) render(
 	}
 
 	resolved, err := m.resolve(ctx, media)
-	if err != nil {
+	if err != nil || resolved == nil {
 		return underlying.MessageContents{
 			underlying.NewTextContent(fmt.Sprintf("[image id=%s: no longer available]", mediaLabel(media))),
 		}

@@ -2,12 +2,11 @@ package infrastructure
 
 import (
 	"context"
-	"database/sql"
-	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
+	"github.com/taichu-lang/raven-agents/pkg/database"
 	"github.com/uptrace/bun"
 )
 
@@ -16,6 +15,10 @@ type MediaSource string
 const (
 	MediaSourceUploaded  MediaSource = "uploaded"
 	MediaSourceGenerated MediaSource = "generated"
+
+	// MediaSourceMask is a mask of an image edit; it is referenced by its message only, never listed in the
+	// library.
+	MediaSourceMask MediaSource = "mask"
 )
 
 // MediaModel maps one media of the media library onto the `media` table. Keep it in sync with
@@ -101,7 +104,7 @@ func (s *MediaStore) FindBySHA256(ctx context.Context, userID int64, digest stri
 }
 
 // List returns one cursor page of the user's live media, newest first. from is the id of the last item of the
-// previous page, zero starts from the newest; an empty source lists every source.
+// previous page, zero starts from the newest; an empty source lists every source but the masks.
 func (s *MediaStore) List(
 	ctx context.Context,
 	userID int64,
@@ -117,6 +120,8 @@ func (s *MediaStore) List(
 		Limit(limit)
 	if source != "" {
 		query = query.Where("source = ?", source)
+	} else {
+		query = query.Where("source != ?", MediaSourceMask)
 	}
 
 	if from > 0 {
@@ -150,7 +155,7 @@ func (s *MediaStore) Delete(ctx context.Context, userID int64, mediaID string) (
 func (s *MediaStore) first(ctx context.Context, query *bun.SelectQuery) (*MediaModel, error) {
 	media := new(MediaModel)
 	if err := query.Model(media).Limit(1).Scan(ctx); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
+		if database.IsNoRows(err) {
 			return nil, nil
 		}
 

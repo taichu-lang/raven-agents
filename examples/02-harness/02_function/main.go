@@ -94,7 +94,7 @@ Important: Only call the tool needed at each step, and wait for the result befor
 		UserID:         "1",
 		ConversationID: "1",
 	})
-	a.Run(ctx, []*underlying.Message{
+	a.RunText(ctx, []*underlying.Message{
 		{
 			ID:   "1",
 			Role: underlying.RoleUser,
@@ -143,7 +143,7 @@ func builtExecCommand() {
 		ConversationID:  "1",
 		SandboxProvider: local.NewProvider(),
 	})
-	a.Run(ctx, []*underlying.Message{
+	a.RunText(ctx, []*underlying.Message{
 		{
 			ID:   "1",
 			Role: underlying.RoleUser,

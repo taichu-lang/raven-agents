@@ -30,9 +30,6 @@ const EventConversationStart = "conversation.start"
 // maxAttachments bounds the media attached to one message.
 const maxAttachments = 8
 
-// ErrInvalidChatRequest is returned for a request whose options are malformed.
-var ErrInvalidChatRequest = errors.New("invalid chat request")
-
 type GenerativeProviderRouter interface {
 	// Pick defined the provider discovery, ctx is the request context, which can be used to add customized
 	// strategy.
@@ -79,30 +76,25 @@ func (s *ChatService) Media() *MediaService {
 	return s.media
 }
 
-// Chat runs one turn of the conversation in the background and returns the stream of events it
-// produces. The channel is closed once the turn is over, so the caller can simply range over it.
+// Chat runs one turn of the conversation in the background and returns the stream of events it produces. The
+// channel is closed once the turn is over, so the caller can simply range over it.
 //
-// The caller must keep receiving until the channel is closed, or cancel ctx. Both unblock the agent:
-// the bus pushes back on a producer whose subscriber stopped reading, and only a cancelled ctx lets
-// that producer give up.
+// The caller must keep receiving until the channel is closed, or cancel ctx. Both unblock the agent: the bus
+// pushes back on a producer whose subscriber stopped reading, and only a cancelled ctx lets that producer give
+// up.
 func (s *ChatService) Chat(
 	ctx context.Context,
 	req *domain.ChatRequest,
 	userID int64,
 ) (<-chan *event.Event, error) {
-	c, err := s.store.Get(ctx, req.ConversationID)
-	if err != nil {
-		return nil, fmt.Errorf("database error: %w", err)
+	if req.Kind == underlying.ModelKindImage && s.media == nil {
+		return nil, errors.New("media store is required in image generation")
 	}
 
-	if c == nil {
-		c = &infrastructure.ConversationModel{
-			ConversationID: req.ConversationID,
-			UserID:         userID,
-		}
-		if err := s.store.Create(ctx, c); err != nil {
-			return nil, fmt.Errorf("database error: %w", err)
-		}
+	c, err := s.createConversationIfAbsent(ctx, req.ConversationID, userID)
+	if err != nil {
+		s.logger.Error("database error", "err", err)
+		return nil, err
 	}
 
 	providerContext := s.prepareProviderContext(ctx, req)
@@ -111,7 +103,7 @@ func (s *ChatService) Chat(
 	subscription := bus.Subscribe()
 
 	// The title is always written by the chat model: an image model cannot write text.
-	titleGen := s.genConversationTitle(ctx, c, req.Text, bus, providerContext.textProvider)
+	titleGen := s.NewTitleGeneration(ctx, c, req.Text, bus, providerContext.textProvider)
 	options := &agent.AgentOptions{
 		Name:           fmt.Sprintf("main-#%d", c.ID),
 		UserID:         strconv.FormatInt(userID, 10),
@@ -119,19 +111,19 @@ func (s *ChatService) Chat(
 		Store:          s.store.GetUnderlying(),
 		Generator:      providerContext.MainProvider(),
 		SkillDirs:      []string{s.skillsDir},
+		// Plugins installed on the request context contribute their LLM middlewares; the chat service stays
+		// unaware of what they are.
+		Middlewares: s.middlewares(ctx, userID, req.ConversationID, req.Model, req.Kind),
 	}
-	if s.media != nil {
-		options.Media = s.media.ForUser(userID, req.ConversationID)
-	}
-
-	// Plugins installed on the request context contribute their LLM middlewares; the chat service stays unaware
-	// of what they are.
-	options.Middlewares = s.middlewares(ctx, userID, req.ConversationID, req.Model, req.Kind)
 
 	// The tools only serve the chat model; the image model takes none.
 	registry := tool.NewToolRegistry(nil)
 	if req.Kind == underlying.ModelKindText {
 		s.addChatTools(ctx, userID, options, registry)
+	}
+
+	if s.media != nil {
+		options.Media = s.media.ForUser(userID, req.ConversationID)
 	}
 
 	a := agent.New(bus, registry, options)
@@ -142,8 +134,16 @@ func (s *ChatService) Chat(
 			titleGen.wait()
 			bus.Unsubscribe(subscription.ID)
 		}()
-		runErr := s.runTurn(ctx, a, req)
-		if runErr != nil {
+
+		var err error
+		switch req.Kind {
+		case underlying.ModelKindText:
+			err = s.handleTextTurn(ctx, a, req)
+		case underlying.ModelKindImage:
+			err = s.handleImageTurn(ctx, a, req)
+		}
+
+		if err != nil {
 			// Report the failure down the stream so that it keeps its place in the order of the events the
 			// consumer has already seen. ctx is detached because the failure is usually the cancellation
 			// itself, and the event would then be dropped by the bus.
@@ -151,7 +151,7 @@ func (s *ChatService) Chat(
 				ID:      uuid.NewString(),
 				Source:  event.SourceTypeRuntime,
 				Name:    event.EventRuntimeError,
-				Payload: runErr,
+				Payload: err,
 			})
 		}
 
@@ -220,9 +220,9 @@ func (s *ChatService) resolveSkills(skills []skill.Skill) []string {
 	return names
 }
 
-// runTurn starts a new turn from the user's text, or resumes the paused one with the answers to the
+// handleTextTurn starts a new turn from the user's text, or resumes the paused one with the answers to the
 // question the model asked.
-func (s *ChatService) runTurn(
+func (s *ChatService) handleTextTurn(
 	ctx context.Context,
 	a *agent.Agent,
 	req *domain.ChatRequest,
@@ -238,15 +238,7 @@ func (s *ChatService) runTurn(
 		})
 	}
 
-	// The image model reads the text as its prompt, so it is passed as typed.
-	text := req.Text
-	skills := make([]string, 0)
-	if req.Kind == underlying.ModelKindText {
-		text = s.renderUserInput(req)
-		skills = s.resolveSkills(req.Metadata.Skills)
-	}
-
-	contents := underlying.MessageContents{underlying.NewTextContent(text)}
+	contents := underlying.MessageContents{underlying.NewTextContent(s.renderUserInput(req))}
 
 	userID, _ := middlewares.UserIDFromContext(ctx)
 	attachments, err := s.resolveAttachments(ctx, userID, req.Attachments)
@@ -258,6 +250,7 @@ func (s *ChatService) runTurn(
 		contents = append(contents, attachment)
 	}
 
+	skills := s.resolveSkills(req.Metadata.Skills)
 	messages := make([]*underlying.Message, 0, 1+len(skills))
 	messages = append(messages, underlying.NewMessage(underlying.RoleUser, contents))
 	for _, skill := range skills {
@@ -269,7 +262,7 @@ func (s *ChatService) runTurn(
 		))
 	}
 
-	return a.Run(ctx, messages)
+	return a.RunText(ctx, messages)
 }
 
 func (s *ChatService) renderUserInput(req *domain.ChatRequest) string {
@@ -339,6 +332,53 @@ func (s *ChatService) prepareProviderContext(
 	return context
 }
 
+// handleImageTurn runs one call of the image model. The image model reads the text as its prompt, so it is
+// passed as typed. The primary image goes first, as the mask applies to the first image, then the attachments
+// as references.
+func (s *ChatService) handleImageTurn(ctx context.Context, a *agent.Agent, req *domain.ChatRequest) error {
+	userID, _ := middlewares.UserIDFromContext(ctx)
+	input := &agent.ImageInput{Prompt: req.Text, AspectRatio: req.Metadata.AspectRatio}
+	if req.PrimaryImage != "" {
+		primary, err := s.media.Reference(ctx, userID, req.PrimaryImage)
+		if err != nil {
+			return err
+		}
+
+		if primary == nil {
+			return errors.New("primary image not found")
+		}
+
+		input.Images = append(input.Images, primary)
+	}
+
+	attachments, err := s.resolveAttachments(ctx, userID, req.Attachments)
+	if err != nil {
+		return err
+	}
+
+	input.Images = append(input.Images, attachments...)
+	if req.MaskImage != "" {
+		if req.PrimaryImage == "" {
+			return errors.New("mask image needs a primary image")
+		}
+
+		input.Mask, err = s.media.Reference(ctx, userID, req.MaskImage)
+		if err != nil {
+			return err
+		}
+
+		if input.Mask == nil {
+			return errors.New("mask image not found")
+		}
+
+		if input.Mask.MediaType != underlying.MediaTypeImagePNG {
+			return errors.New("mask image must be a png")
+		}
+	}
+
+	return a.RunImage(ctx, input)
+}
+
 // resolveAttachments turns the attached media ids into message references; each media must belong to the user.
 func (s *ChatService) resolveAttachments(
 	ctx context.Context,
@@ -354,18 +394,18 @@ func (s *ChatService) resolveAttachments(
 	}
 
 	if len(attachments) > maxAttachments {
-		return nil, fmt.Errorf("%w: at most %d attachments", ErrInvalidChatRequest, maxAttachments)
+		return nil, fmt.Errorf("at most %d attachments", maxAttachments)
 	}
 
 	references := make([]*underlying.MediaContent, 0, len(attachments))
 	for _, attachment := range attachments {
 		reference, err := s.media.Reference(ctx, userID, attachment.MediaID)
-		if errors.Is(err, ErrMediaNotFound) {
-			return nil, fmt.Errorf("%w: attachment %q not found", ErrInvalidChatRequest, attachment.MediaID)
-		}
-
 		if err != nil {
 			return nil, err
+		}
+
+		if reference == nil {
+			return nil, fmt.Errorf("attachment %q not found", attachment.MediaID)
 		}
 
 		references = append(references, reference)

@@ -31,10 +31,19 @@ type ChatRequest struct {
 	Text string `json:"text,omitzero"`
 
 	// Model is the main model of the turn: a chat model in chat mode, an image model in image mode.
-	Model       string          `json:"model"`
-	Attachments []Attachment    `json:"attachments,omitzero"`
-	Metadata    ChatRequestMeta `json:"metadata,omitzero"`
-	Resume      *Resumption     `json:"resume,omitzero"`
+	Model       string       `json:"model"`
+	Attachments []Attachment `json:"attachments,omitzero"`
+
+	// PrimaryImage is the media id of the image to edit in image mode. The mask applies to it, which is why it
+	// is kept apart from Attachments (the reference images of the edit).
+	PrimaryImage string `json:"primary_image,omitzero"`
+
+	// MaskImage is the media id of a png of PrimaryImage's size, whose fully transparent pixels mark the region
+	// to edit. Without it the whole image is edited.
+	MaskImage string `json:"mask_image,omitzero"`
+
+	Metadata ChatRequestMeta `json:"metadata,omitzero"`
+	Resume   *Resumption     `json:"resume,omitzero"`
 }
 
 // ChatEvent is one frame of the chat stream. It is the only shape the client sees, the internal

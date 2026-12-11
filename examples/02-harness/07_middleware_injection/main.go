@@ -78,7 +78,7 @@ func main() {
 		ConversationID: "1",
 		Middlewares:    []generative.Middleware{mc},
 	})
-	a.Run(ctx, []*underlying.Message{
+	a.RunText(ctx, []*underlying.Message{
 		{
 			ID:   "1",
 			Role: underlying.RoleUser,

@@ -150,6 +150,11 @@ func (p *Provider) sendImageRequest(
 		return nil, false, err
 	}
 
+	req, err = prepareMaskedEdit(req)
+	if err != nil {
+		return nil, false, err
+	}
+
 	body, edit, err := p.buildImageRequestBody(req, size, stream)
 	if err != nil {
 		return nil, false, err

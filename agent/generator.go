@@ -2,7 +2,6 @@ package agent
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"slices"
 
@@ -50,11 +49,11 @@ type MediaOutput interface {
 	ToolMedia() []*underlying.MediaContent
 }
 
-// newGenerator builds the main model of the agent. In chat mode, the media middleware runs first, so the
-// other middlewares (ex: metering) see the request as the provider does.
+// newGenerator builds the text model of the agent, nil for an image model. The media middleware runs first, so
+// the other middlewares (ex: metering) see the request as the provider does.
 func newGenerator(options *AgentOptions) Generator {
 	if options.Generator.Catalog.Kind() == underlying.ModelKindImage {
-		return generative.NewImageRunner(options.Generator, options.Media, options.Middlewares...)
+		return nil
 	}
 
 	middlewares := options.Middlewares
@@ -114,7 +113,7 @@ func (o *ImageGenerationOutput) ToolMedia() []*underlying.MediaContent {
 }
 
 // NewImageGenerationTool creates the builtin `image_generation` tool of chat mode. It runs the image model
-// through the same image runner as image mode, from a user message made of the prompt and the source images.
+// through the same image runner as image mode.
 func NewImageGenerationTool(media underlying.MediaStore, options *ImageOptions) tool.FuncTool {
 	runner := generative.NewImageRunner(options.Model, media, options.Middlewares...)
 
@@ -132,7 +131,7 @@ func NewImageGenerationTool(media underlying.MediaStore, options *ImageOptions) 
 				"at most %d source images, got %d", maxToolSourceImages, len(input.SourceMedia))
 		}
 
-		contents := underlying.MessageContents{underlying.NewTextContent(input.Prompt)}
+		request := &underlying.ImageRequest{Prompt: input.Prompt, AspectRatio: input.AspectRatio}
 		for _, id := range input.SourceMedia {
 			// Loaded here rather than by the runner: it checks the id belongs to the user, and gives the media
 			// type.
@@ -141,36 +140,31 @@ func NewImageGenerationTool(media underlying.MediaStore, options *ImageOptions) 
 				return nil, fmt.Errorf("source image %s: %w", id, err)
 			}
 
-			contents = append(contents, source)
+			if source == nil {
+				return nil, fmt.Errorf("source image %s not found", id)
+			}
+
+			request.Images = append(request.Images, source)
 		}
 
-		messages := []*underlying.Message{underlying.NewMessage(underlying.RoleUser, contents)}
-		image := &underlying.ImageGenOptions{AspectRatio: input.AspectRatio}
-		for chunk, err := range runner.Run(ctx, messages, underlying.WithImageOptions(image)) {
-			if err != nil {
-				return nil, err
-			}
-
-			if chunk.Type != underlying.ResponseChunkTypeFinal {
-				continue
-			}
-
-			output := &ImageGenerationOutput{
-				Prompt: input.Prompt,
-				Images: make([]string, 0, len(chunk.Contents)),
-			}
-			for _, content := range chunk.Contents {
-				if reference, ok := content.(*underlying.MediaContent); ok {
-					id, _ := reference.MediaID()
-					output.Images = append(output.Images, id)
-					output.media = append(output.media, reference)
-				}
-			}
-
-			return output, nil
+		result, err := runner.Generate(ctx, request)
+		if err != nil {
+			return nil, err
 		}
 
-		return nil, errors.New("the image model returned no image")
+		output := &ImageGenerationOutput{
+			Prompt: input.Prompt,
+			Images: make([]string, 0, len(result.Message.Contents)),
+		}
+		for _, content := range result.Message.Contents {
+			if reference, ok := content.(*underlying.MediaContent); ok {
+				id, _ := reference.MediaID()
+				output.Images = append(output.Images, id)
+				output.media = append(output.media, reference)
+			}
+		}
+
+		return output, nil
 	})
 	if err != nil {
 		panic(err)

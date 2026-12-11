@@ -18,6 +18,9 @@ type Media struct {
 	CreatedAt int64  `json:"created_at"`
 }
 
+// MediaPurposeMask uploads the mask of an image edit: a png kept out of the media library listing.
+const MediaPurposeMask = "mask"
+
 type MediaPageRequest struct {
 	Source string `form:"source"`
 	From   int64  `form:"from"`

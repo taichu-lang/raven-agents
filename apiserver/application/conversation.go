@@ -86,7 +86,30 @@ func (s *ChatService) GetConversation(
 	return nil, err
 }
 
-func (s *ChatService) genConversationTitle(
+func (s *ChatService) createConversationIfAbsent(
+	ctx context.Context,
+	id string,
+	userID int64,
+) (*infrastructure.ConversationModel, error) {
+	c, err := s.store.Get(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+
+	if c == nil {
+		c = &infrastructure.ConversationModel{
+			ConversationID: id,
+			UserID:         userID,
+		}
+		if err := s.store.Create(ctx, c); err != nil {
+			return nil, err
+		}
+	}
+
+	return c, nil
+}
+
+func (s *ChatService) NewTitleGeneration(
 	ctx context.Context,
 	c *infrastructure.ConversationModel,
 	text string,

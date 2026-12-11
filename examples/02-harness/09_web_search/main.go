@@ -55,7 +55,7 @@ func main() {
 		ConversationID: "1",
 		Crawler:        crawler,
 	})
-	a.Run(ctx, []*underlying.Message{
+	a.RunText(ctx, []*underlying.Message{
 		{
 			ID:   "1",
 			Role: underlying.RoleUser,

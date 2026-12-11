@@ -11,6 +11,7 @@ import (
 	"github.com/taichu-lang/raven-agents/apiserver/application"
 	"github.com/taichu-lang/raven-agents/apiserver/domain"
 	"github.com/taichu-lang/raven-agents/apiserver/handler/middlewares"
+	"github.com/taichu-lang/raven-agents/pkg/database"
 )
 
 // MediaContentPath is the route serving media content. It is authorized by the signature of the url rather than
@@ -56,7 +57,7 @@ func (h *MediaHandler) upload(c *gin.Context) {
 
 	ctx := c.Request.Context()
 	userID, _ := middlewares.UserIDFromContext(ctx)
-	media, err := h.service.Upload(ctx, userID, body)
+	media, err := h.service.Upload(ctx, userID, body, c.PostForm("purpose"))
 	if err != nil {
 		h.fail(c, err)
 		return
@@ -152,7 +153,7 @@ func (h *MediaHandler) available(c *gin.Context) bool {
 
 func (h *MediaHandler) fail(c *gin.Context, err error) {
 	switch {
-	case errors.Is(err, application.ErrMediaNotFound):
+	case errors.Is(err, database.ErrRecordNotFound):
 		c.JSON(http.StatusNotFound, domain.ApiCodeInput.WithError(err))
 	case errors.Is(err, application.ErrMediaURLInvalid):
 		c.JSON(http.StatusForbidden, domain.ApiCodeInput.WithError(err))

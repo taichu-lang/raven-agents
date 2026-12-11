@@ -47,7 +47,7 @@ func main() {
 		UserID:         "1",
 		ConversationID: "1",
 	})
-	a.Run(ctx, []*underlying.Message{
+	a.RunText(ctx, []*underlying.Message{
 		{
 			ID:   "1",
 			Role: underlying.RoleUser,

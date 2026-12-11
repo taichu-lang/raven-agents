@@ -119,7 +119,7 @@ func newAgent(bus event.Bus, storePath string, conversationID string) *agent.Age
 
 func runTurn(ctx context.Context, a *agent.Agent, input string) {
 	slog.Info("user turn", "input", input)
-	if err := a.Run(ctx, []*underlying.Message{
+	if err := a.RunText(ctx, []*underlying.Message{
 		{
 			ID:   uuid.NewString(),
 			Role: underlying.RoleUser,

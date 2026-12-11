@@ -50,9 +50,7 @@ func (h *ChatHandler) chat(c *gin.Context) {
 	events, err := h.service.Chat(ctx, &request, userID)
 	if err != nil {
 		status := http.StatusInternalServerError
-		if errors.Is(err, agent.ErrSkillNotFound) ||
-			errors.Is(err, application.ErrMediaUnavailable) ||
-			errors.Is(err, application.ErrInvalidChatRequest) {
+		if errors.Is(err, agent.ErrSkillNotFound) || errors.Is(err, application.ErrMediaUnavailable) {
 			status = http.StatusBadRequest
 		}
 

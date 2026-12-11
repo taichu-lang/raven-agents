@@ -26,14 +26,12 @@ import (
 	"github.com/taichu-lang/raven-agents/apiserver/infrastructure"
 	"github.com/taichu-lang/raven-agents/generative/underlying"
 	"github.com/taichu-lang/raven-agents/pkg/blob"
+	"github.com/taichu-lang/raven-agents/pkg/database"
 )
 
 var (
 	// ErrMediaUnavailable is returned when the media library is not configured.
 	ErrMediaUnavailable = errors.New("media library is not available")
-
-	// ErrMediaNotFound is returned for a media that does not exist, was deleted, or belongs to another user.
-	ErrMediaNotFound = underlying.ErrMediaNotFound
 
 	ErrMediaTooLarge    = errors.New("media is too large")
 	ErrMediaUnsupported = errors.New("unsupported media type, use png, jpeg or webp")
@@ -99,8 +97,23 @@ func NewMediaService(
 }
 
 // Upload stores an uploaded file in the user's library. The media type is sniffed from the bytes rather than
-// trusted from the client; a file the user already uploaded returns the existing media.
-func (s *MediaService) Upload(ctx context.Context, userID int64, body io.Reader) (*domain.Media, error) {
+// trusted from the client; a file the user already uploaded for the same purpose returns the existing media.
+// The purpose is empty for a library file, or domain.MediaPurposeMask for the mask of an image edit.
+func (s *MediaService) Upload(
+	ctx context.Context,
+	userID int64,
+	body io.Reader,
+	purpose string,
+) (*domain.Media, error) {
+	source := infrastructure.MediaSourceUploaded
+	switch purpose {
+	case "":
+	case domain.MediaPurposeMask:
+		source = infrastructure.MediaSourceMask
+	default:
+		return nil, fmt.Errorf("%w: unknown purpose %q", ErrMediaUnsupported, purpose)
+	}
+
 	data, err := io.ReadAll(io.LimitReader(body, s.maxUpload+1))
 	if err != nil {
 		return nil, err
@@ -115,18 +128,22 @@ func (s *MediaService) Upload(ctx context.Context, userID int64, body io.Reader)
 		return nil, ErrMediaUnsupported
 	}
 
+	if source == infrastructure.MediaSourceMask && mediaType != underlying.MediaTypeImagePNG {
+		return nil, fmt.Errorf("%w: a mask must be a png", ErrMediaUnsupported)
+	}
+
 	digest := sha256.Sum256(data)
 	existing, err := s.store.FindBySHA256(ctx, userID, hex.EncodeToString(digest[:]))
 	if err != nil {
 		return nil, err
 	}
 
-	if existing != nil {
+	if existing != nil && existing.Source == source {
 		return s.present(existing), nil
 	}
 
 	model, err := s.save(ctx, userID, data, mediaType, &infrastructure.MediaModel{
-		Source: infrastructure.MediaSourceUploaded,
+		Source: source,
 	})
 	if err != nil {
 		return nil, err
@@ -156,7 +173,10 @@ func (s *MediaService) List(
 
 	source := infrastructure.MediaSource(req.Source)
 	switch source {
-	case "", infrastructure.MediaSourceUploaded, infrastructure.MediaSourceGenerated:
+	case "",
+		infrastructure.MediaSourceUploaded,
+		infrastructure.MediaSourceGenerated,
+		infrastructure.MediaSourceMask:
 	default:
 		return nil, fmt.Errorf("unknown media source %q", req.Source)
 	}
@@ -192,7 +212,7 @@ func (s *MediaService) Delete(ctx context.Context, userID int64, id string) erro
 	}
 
 	if !deleted {
-		return ErrMediaNotFound
+		return database.ErrRecordNotFound
 	}
 
 	if err := s.objects.Delete(ctx, model.ObjectKey); err != nil {
@@ -216,25 +236,26 @@ func (s *MediaService) Content(ctx context.Context, id string, query url.Values)
 	}
 
 	if model == nil {
-		return nil, ErrMediaNotFound
+		return nil, database.ErrRecordNotFound
 	}
 
 	object, err := s.objects.Get(ctx, model.ObjectKey)
 	if errors.Is(err, blob.ErrNotFound) {
-		return nil, ErrMediaNotFound
+		return nil, database.ErrRecordNotFound
 	}
 
 	return object, err
 }
 
-// Reference returns the message reference of the user's media, ex: for an attachment.
+// Reference returns the message reference of the user's media, ex: for an attachment, or nil when the user has
+// no such media.
 func (s *MediaService) Reference(
 	ctx context.Context,
 	userID int64,
 	id string,
 ) (*underlying.MediaContent, error) {
-	model, err := s.get(ctx, userID, id)
-	if err != nil {
+	model, err := s.store.Get(ctx, userID, id)
+	if err != nil || model == nil {
 		return nil, err
 	}
 
@@ -267,21 +288,22 @@ func (s *MediaService) get(ctx context.Context, userID int64, id string) (*infra
 	}
 
 	if model == nil {
-		return nil, ErrMediaNotFound
+		return nil, database.ErrRecordNotFound
 	}
 
 	return model, nil
 }
 
+// load returns the media with its bytes, or nil when the user has no such media.
 func (s *MediaService) load(ctx context.Context, userID int64, id string) (*underlying.MediaContent, error) {
-	model, err := s.get(ctx, userID, id)
-	if err != nil {
+	model, err := s.store.Get(ctx, userID, id)
+	if err != nil || model == nil {
 		return nil, err
 	}
 
 	object, err := s.objects.Get(ctx, model.ObjectKey)
 	if errors.Is(err, blob.ErrNotFound) {
-		return nil, ErrMediaNotFound
+		return nil, nil
 	}
 
 	if err != nil {

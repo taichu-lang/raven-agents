@@ -14,7 +14,6 @@
 ## Project Architecture
 
 - Follow Domain-Driven Design with bounded contexts.
-- Keep files under 500 lines.
 - Use typed interfaces for all public APIs.
 
 ## File Organization

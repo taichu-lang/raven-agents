@@ -144,7 +144,7 @@ func main() {
 		},
 	})
 
-	a.Run(ctx, []*underlying.Message{
+	a.RunText(ctx, []*underlying.Message{
 		{
 			ID:   "1",
 			Role: underlying.RoleUser,
