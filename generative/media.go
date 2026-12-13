@@ -13,6 +13,19 @@ import (
 // described in text, which bounds the cost of a long image session.
 const DefaultMediaBudget = 4
 
+// DefaultDocumentBudget is how many of the most recent pdf attachments are sent to a model that reads pdf;
+// older ones are named in text only, as a pdf weighs many pages of tokens.
+const DefaultDocumentBudget = 2
+
+// MediaBudget bounds the media sent to a model as content. The zero value sends none, ex: for a model without
+// image or pdf input, or a compaction call that only needs the text.
+type MediaBudget struct {
+	// Images is the count of the most recent images sent as pixels.
+	Images int
+	// PDFs is the count of the most recent pdf attachments sent as documents.
+	PDFs int
+}
+
 // MediaMiddleware prepares the media of the conversation for a text model, on the request only (the stored
 // history is never touched):
 //
@@ -22,21 +35,22 @@ const DefaultMediaBudget = 4
 //     message keeps a text stub with the media id, so the model can reference the image (ex: to edit it).
 //   - Only the budget most recent images are sent as pixels; the others, and all of them for a model without
 //     image input, are replaced by a text placeholder carrying the media description.
+//   - Documents attached by the user are sent as their content: a markdown file as text, a pdf as a document
+//     within the pdf budget. A pdf the model does not get is named in a text placeholder.
 type MediaMiddleware struct {
 	media  underlying.MediaStore
-	budget int
+	budget MediaBudget
 	logger *slog.Logger
 
 	mu       sync.Mutex
 	resolved map[string]*underlying.MediaContent
 }
 
-// NewMediaMiddleware builds the media middleware; budget is the count of images sent as pixels, 0 sends none (ex:
-// a model without image input, or a compaction call that only needs the text).
-func NewMediaMiddleware(media underlying.MediaStore, budget int) *MediaMiddleware {
+// NewMediaMiddleware builds the media middleware; budget bounds the images and pdfs sent as content.
+func NewMediaMiddleware(media underlying.MediaStore, budget MediaBudget) *MediaMiddleware {
 	return &MediaMiddleware{
 		media:    media,
-		budget:   max(budget, 0),
+		budget:   MediaBudget{Images: max(budget.Images, 0), PDFs: max(budget.PDFs, 0)},
 		logger:   slog.With("middleware", "media"),
 		resolved: make(map[string]*underlying.MediaContent),
 	}
@@ -54,7 +68,8 @@ func (m *MediaMiddleware) Run(
 // rewrite returns the messages prepared for the model. Messages without media are passed through as they are.
 func (m *MediaMiddleware) rewrite(ctx context.Context, messages []*underlying.Message) []*underlying.Message {
 	pixels := m.pickPixels(messages)
-	if len(pixels) == 0 && !hasMedia(messages) {
+	documents := m.pickDocuments(messages)
+	if len(pixels) == 0 && !hasMedia(messages) && !hasDocuments(messages) {
 		return messages
 	}
 
@@ -62,7 +77,7 @@ func (m *MediaMiddleware) rewrite(ctx context.Context, messages []*underlying.Me
 	for _, message := range messages {
 		switch message.Role {
 		case underlying.RoleUser:
-			rewritten = append(rewritten, m.rewriteUser(ctx, message, pixels))
+			rewritten = append(rewritten, m.rewriteUser(ctx, message, pixels, documents))
 
 		case underlying.RoleAssistant:
 			stubbed, lifted := m.rewriteAssistant(ctx, message, pixels)
@@ -88,9 +103,9 @@ func (m *MediaMiddleware) rewrite(ctx context.Context, messages []*underlying.Me
 // pickPixels selects the budget most recent images, newest first.
 func (m *MediaMiddleware) pickPixels(messages []*underlying.Message) map[*underlying.MediaContent]struct{} {
 	pixels := make(map[*underlying.MediaContent]struct{})
-	for i := len(messages) - 1; i >= 0 && len(pixels) < m.budget; i-- {
+	for i := len(messages) - 1; i >= 0 && len(pixels) < m.budget.Images; i-- {
 		images := mediaOf(messages[i])
-		for j := len(images) - 1; j >= 0 && len(pixels) < m.budget; j-- {
+		for j := len(images) - 1; j >= 0 && len(pixels) < m.budget.Images; j-- {
 			pixels[images[j]] = struct{}{}
 		}
 	}
@@ -98,24 +113,42 @@ func (m *MediaMiddleware) pickPixels(messages []*underlying.Message) map[*underl
 	return pixels
 }
 
+// pickDocuments selects the pdf budget most recent pdf attachments, newest first.
+func (m *MediaMiddleware) pickDocuments(messages []*underlying.Message) map[*underlying.MediaContent]struct{} {
+	documents := make(map[*underlying.MediaContent]struct{})
+	for i := len(messages) - 1; i >= 0 && len(documents) < m.budget.PDFs; i-- {
+		attached := documentsOf(messages[i])
+		for j := len(attached) - 1; j >= 0 && len(documents) < m.budget.PDFs; j-- {
+			if attached[j].MediaType == underlying.MediaTypePDF {
+				documents[attached[j]] = struct{}{}
+			}
+		}
+	}
+
+	return documents
+}
+
 func (m *MediaMiddleware) rewriteUser(
 	ctx context.Context,
 	message *underlying.Message,
 	pixels map[*underlying.MediaContent]struct{},
+	documents map[*underlying.MediaContent]struct{},
 ) *underlying.Message {
-	if len(mediaOf(message)) == 0 {
+	if len(mediaOf(message)) == 0 && len(documentsOf(message)) == 0 {
 		return message
 	}
 
 	contents := make(underlying.MessageContents, 0, len(message.Contents))
 	for _, content := range message.Contents {
 		media, ok := content.(*underlying.MediaContent)
-		if !ok || !media.MediaType.Image() {
+		switch {
+		case ok && media.MediaType.Image():
+			contents = append(contents, m.render(ctx, media, pixels, "attached by the user")...)
+		case ok && media.MediaType.Document():
+			contents = append(contents, m.renderDocument(ctx, media, documents))
+		default:
 			contents = append(contents, content)
-			continue
 		}
-
-		contents = append(contents, m.render(ctx, media, pixels, "attached by the user")...)
 	}
 
 	return &underlying.Message{ID: message.ID, Role: message.Role, Contents: contents}
@@ -140,7 +173,10 @@ func (m *MediaMiddleware) rewriteAssistant(
 		}
 
 		if _, ok := pixels[media]; ok {
-			stubbed = append(stubbed, underlying.NewTextContent(fmt.Sprintf("[image id=%s]", mediaLabel(media))))
+			stubbed = append(
+				stubbed,
+				underlying.NewTextContent(fmt.Sprintf("[image id=%s]", mediaLabel(media))),
+			)
 			lifted = append(lifted, m.render(ctx, media, pixels, "generated by the assistant above")...)
 			continue
 		}
@@ -213,6 +249,47 @@ func (m *MediaMiddleware) render(
 	}
 }
 
+// renderDocument returns the content of a document attachment: a markdown file as text, a pdf in the budget as
+// the resolved document. Unlike an image, no id label goes with it, as no tool takes a document; the file name
+// is carried by the content itself. A document the model does not get is named in a text placeholder.
+func (m *MediaMiddleware) renderDocument(
+	ctx context.Context,
+	media *underlying.MediaContent,
+	documents map[*underlying.MediaContent]struct{},
+) underlying.MessageContent {
+	name := documentName(media)
+	if media.MediaType == underlying.MediaTypePDF {
+		if _, ok := documents[media]; !ok {
+			return underlying.NewTextContent(fmt.Sprintf("[document: %s]", name))
+		}
+	}
+
+	resolved, err := m.resolve(ctx, media)
+	if err != nil || resolved == nil || len(resolved.Data) == 0 {
+		return underlying.NewTextContent(fmt.Sprintf("[document: %s, no longer available]", name))
+	}
+
+	if media.MediaType == underlying.MediaTypeMarkdown {
+		return underlying.NewTextContent(
+			fmt.Sprintf("<document name=%q>\n%s\n</document>", name, resolved.Data),
+		)
+	}
+
+	if resolved.Name == "" {
+		resolved.Name = media.Name
+	}
+
+	return resolved
+}
+
+func documentName(media *underlying.MediaContent) string {
+	if media.Name != "" {
+		return media.Name
+	}
+
+	return mediaLabel(media)
+}
+
 func (m *MediaMiddleware) placeholder(media *underlying.MediaContent) underlying.MessageContent {
 	if media.Alt == "" {
 		return underlying.NewTextContent(fmt.Sprintf("[image id=%s]", mediaLabel(media)))
@@ -255,6 +332,16 @@ func mediaLabel(media *underlying.MediaContent) string {
 	}
 
 	return "inline"
+}
+
+func hasDocuments(messages []*underlying.Message) bool {
+	for _, message := range messages {
+		if len(documentsOf(message)) > 0 {
+			return true
+		}
+	}
+
+	return false
 }
 
 func hasMedia(messages []*underlying.Message) bool {

@@ -54,7 +54,7 @@ func TestMediaMiddlewareLiftsAssistantImages(t *testing.T) {
 		text(underlying.RoleUser, "what is in the image?"),
 	}
 
-	rewritten := NewMediaMiddleware(store, 1).rewrite(context.Background(), messages)
+	rewritten := NewMediaMiddleware(store, MediaBudget{Images: 1}).rewrite(context.Background(), messages)
 	if len(rewritten) != 5 {
 		t.Fatalf("got %d messages, want 5", len(rewritten))
 	}
@@ -97,8 +97,76 @@ func TestMediaMiddlewareLiftsAssistantImages(t *testing.T) {
 
 	// Messages without media are passed through untouched.
 	plain := []*underlying.Message{text(underlying.RoleUser, "hi")}
-	if got := NewMediaMiddleware(store, 4).rewrite(context.Background(), plain); got[0] != plain[0] {
+	middleware := NewMediaMiddleware(store, MediaBudget{Images: 4})
+	if got := middleware.rewrite(context.Background(), plain); got[0] != plain[0] {
 		t.Fatal("a message without media was rewritten")
+	}
+}
+
+// documentMedia is a media store holding typed documents by id.
+type documentMedia map[string]*underlying.MediaContent
+
+func (m documentMedia) Load(_ context.Context, id string) (*underlying.MediaContent, error) {
+	return m[id], nil
+}
+
+func (m documentMedia) Save(
+	context.Context,
+	*underlying.MediaContent,
+	*underlying.MediaMeta,
+) (*underlying.MediaContent, error) {
+	return nil, nil
+}
+
+func document(id string, mediaType underlying.MediaType, name string) *underlying.MediaContent {
+	return underlying.NewMediaReference(id, mediaType, "").WithName(name)
+}
+
+// A markdown attachment is inlined as text; the most recent pdf within the budget is sent as a document with
+// no id label, the older one and the missing one are named in placeholders.
+func TestMediaMiddlewareRendersDocuments(t *testing.T) {
+	store := documentMedia{
+		"med_md":  underlying.NewMediaContentFromData(underlying.MediaTypeMarkdown, []byte("# Notes")),
+		"med_old": underlying.NewMediaContentFromData(underlying.MediaTypePDF, []byte("%PDF-old")),
+		"med_new": underlying.NewMediaContentFromData(underlying.MediaTypePDF, []byte("%PDF-new")),
+	}
+	messages := []*underlying.Message{
+		text(underlying.RoleUser, "read", document("med_old", underlying.MediaTypePDF, "old.pdf")),
+		text(underlying.RoleUser, "and",
+			document("med_md", underlying.MediaTypeMarkdown, "notes.md"),
+			document("med_new", underlying.MediaTypePDF, "new.pdf"),
+			document("med_gone", underlying.MediaTypePDF, "gone.pdf"),
+		),
+	}
+
+	rewritten := NewMediaMiddleware(store, MediaBudget{PDFs: 2}).rewrite(context.Background(), messages)
+	if got := rewritten[0].Contents.CollectText(); !strings.Contains(got, "[document: old.pdf]") {
+		t.Fatalf("the pdf beyond the budget is not a placeholder: %q", got)
+	}
+
+	contents := rewritten[1].Contents
+	if len(contents) != 4 {
+		t.Fatalf("got %d contents, want 4", len(contents))
+	}
+
+	if got := contents[1].(*underlying.TextContent).Text; got != "<document name=\"notes.md\">\n# Notes\n</document>" {
+		t.Fatalf("unexpected markdown content %q", got)
+	}
+
+	pdf, ok := contents[2].(*underlying.MediaContent)
+	if !ok || string(pdf.Data) != "%PDF-new" || pdf.Name != "new.pdf" {
+		t.Fatalf("the recent pdf was not resolved: %+v", contents[2])
+	}
+
+	if got := contents[3].(*underlying.TextContent).Text; got != "[document: gone.pdf, no longer available]" {
+		t.Fatalf("unexpected placeholder for the missing pdf %q", got)
+	}
+
+	// A model without pdf input gets every pdf as a placeholder, the markdown still inline.
+	rewritten = NewMediaMiddleware(store, MediaBudget{}).rewrite(context.Background(), messages)
+	got := rewritten[1].Contents.CollectText()
+	if !strings.Contains(got, "[document: new.pdf]") || !strings.Contains(got, "# Notes") {
+		t.Fatalf("unexpected contents without pdf input %q", got)
 	}
 }
 

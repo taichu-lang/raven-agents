@@ -106,6 +106,10 @@ func blockFrom(
 		return anthropic.NewTextBlock(summaryHeader + c.Text), true, nil
 
 	case *underlying.MediaContent:
+		if c.MediaType == underlying.MediaTypePDF && len(c.Data) > 0 {
+			return documentBlockFromMedia(c), true, nil
+		}
+
 		if !c.MediaType.Image() {
 			return block, false, nil
 		}
@@ -148,6 +152,18 @@ func imageBlockFromMedia(c *underlying.MediaContent) anthropic.ContentBlockParam
 	}
 
 	return anthropic.NewImageBlock(anthropic.URLImageSourceParam{URL: c.URI})
+}
+
+// documentBlockFromMedia sends a resolved pdf as a base64 document; the file name is its title.
+func documentBlockFromMedia(c *underlying.MediaContent) anthropic.ContentBlockParamUnion {
+	block := anthropic.NewDocumentBlock(anthropic.Base64PDFSourceParam{
+		Data: base64.StdEncoding.EncodeToString(c.Data),
+	})
+	if c.Name != "" {
+		block.OfDocument.Title = anthropic.String(c.Name)
+	}
+
+	return block
 }
 
 // reasoningBlockFrom echoes the thinking back. The signature (stored in EncryptedContent) is mandatory: a

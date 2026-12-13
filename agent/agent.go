@@ -68,16 +68,6 @@ type AgentOptions struct {
 	Media underlying.MediaStore
 }
 
-// Generator is the text model of the agent, run by the agent loop. The image model is called once per turn by
-// RunImage instead.
-type Generator interface {
-	Run(
-		ctx context.Context,
-		messages []*underlying.Message,
-		options ...underlying.WithGenOption,
-	) underlying.ResponseStream
-}
-
 // MCPServerInfo is the model facing summary of an enabled MCP server.
 type MCPServerInfo struct {
 	Name        string
@@ -93,7 +83,7 @@ type Agent struct {
 	Store         Repository
 	Sandbox       sandbox.Sandbox
 
-	generator      Generator
+	text           *generative.Runner
 	image          *generative.ImageRunner
 	mq             event.Bus
 	contextManager *ContextManager
@@ -116,7 +106,7 @@ func New(mq event.Bus, tools *tool.ToolRegistry, options *AgentOptions) *Agent {
 		mq:           mq,
 		ToolRegistry: tools,
 		Hooks:        hook.NewRegistry(),
-		generator:    newGenerator(options),
+		text:         newTextRunner(options),
 		image:        newImageRunner(options),
 	}
 	a.init(options)
@@ -228,7 +218,7 @@ func (a *Agent) Shutdown(ctx context.Context) error {
 }
 
 func (a *Agent) RunText(ctx context.Context, input []*underlying.Message) error {
-	if a.generator == nil {
+	if a.text == nil {
 		return errors.New("the agent runs an image model, use RunImage")
 	}
 
@@ -389,7 +379,7 @@ func (a *Agent) iterate(
 	// The input is captured at the call site so that it includes the tool results just added by
 	// invokeToolCalls; consumers can rely on llm.start preceding the delta/usage/complete events.
 	a.onEvent(ctx, event.SourceTypeAgent, event.EventLLMStart, a.contextManager.Messages)
-	for chunk, err := range a.generator.Run(ctx, a.contextManager.Messages, opts...) {
+	for chunk, err := range a.text.Run(ctx, a.contextManager.Messages, opts...) {
 		if err != nil {
 			a.onEvent(ctx, event.SourceTypeAgent, event.EventLLMError, err)
 			return err

@@ -1,7 +1,10 @@
 package openai
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"fmt"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -33,8 +36,11 @@ type InputImage struct {
 	ImageURL string `json:"image_url,omitzero"`
 }
 
+// InputFile is a file input, ex: a pdf. FileData is a data url of the bytes; Filename is required with it.
 type InputFile struct {
-	FileURL string `json:"file_url"`
+	FileURL  string `json:"file_url,omitzero"`
+	FileData string `json:"file_data,omitzero"`
+	Filename string `json:"filename,omitzero"`
 }
 
 // InputMessageContent is the base unit of input message for 'user' and 'developer'.
@@ -88,21 +94,40 @@ type InputItemUnion struct {
 // "role"/"content", "type"/"call_id"/"name"), so a plain struct marshal would report those fields as ambiguous
 // and drop them; marshaling the set variant directly avoids that conflict.
 func (i InputItemUnion) MarshalJSON() ([]byte, error) {
+	variant, err := i.variant()
+	if err != nil {
+		return nil, err
+	}
+
+	return json.Marshal(variant)
+}
+
+// MarshalJSONTo passes the options of the encoder down to the variant, so that the log marshalers reach it.
+func (i InputItemUnion) MarshalJSONTo(enc *jsontext.Encoder) error {
+	variant, err := i.variant()
+	if err != nil {
+		return err
+	}
+
+	return jsonv2.MarshalEncode(enc, variant)
+}
+
+func (i InputItemUnion) variant() (any, error) {
 	switch {
 	case i.InputMessage != nil:
-		return json.Marshal(i.InputMessage)
+		return i.InputMessage, nil
 	case i.OutputMessage != nil:
-		return json.Marshal(i.OutputMessage)
+		return i.OutputMessage, nil
 	case i.FunctionCall != nil:
-		return json.Marshal(i.FunctionCall)
+		return i.FunctionCall, nil
 	case i.FunctionCallOutput != nil:
-		return json.Marshal(i.FunctionCallOutput)
+		return i.FunctionCallOutput, nil
 	case i.ReasoningItem != nil:
-		return json.Marshal(i.ReasoningItem)
+		return i.ReasoningItem, nil
 	case i.ToolSearchCallItem != nil:
-		return json.Marshal(i.ToolSearchCallItem)
+		return i.ToolSearchCallItem, nil
 	case i.ToolSearchOutputItem != nil:
-		return json.Marshal(i.ToolSearchOutputItem)
+		return i.ToolSearchOutputItem, nil
 	default:
 		return nil, fmt.Errorf("openai: InputItemUnion has no variant set")
 	}
@@ -258,6 +283,13 @@ func inputContentFromUser(
 		})
 
 	case *underlying.MediaContent:
+		if c.MediaType == underlying.MediaTypePDF && len(c.Data) > 0 {
+			return append(inputs, InputMessageContent{
+				Type:      InputTypeFile,
+				InputFile: inputFileFromPDF(c),
+			})
+		}
+
 		imageURI := c.ImageURI()
 		if imageURI == "" {
 			return inputs
@@ -272,6 +304,21 @@ func inputContentFromUser(
 
 	default:
 		panic("unsupported message content")
+	}
+}
+
+// defaultPDFName names a pdf sent without a file name, as the api requires one with the file data.
+const defaultPDFName = "document.pdf"
+
+func inputFileFromPDF(c *underlying.MediaContent) *InputFile {
+	name := c.Name
+	if name == "" {
+		name = defaultPDFName
+	}
+
+	return &InputFile{
+		FileData: "data:application/pdf;base64," + base64.StdEncoding.EncodeToString(c.Data),
+		Filename: name,
 	}
 }
 

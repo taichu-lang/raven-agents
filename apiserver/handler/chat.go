@@ -10,7 +10,6 @@ import (
 	"github.com/taichu-lang/raven-agents/agent"
 	"github.com/taichu-lang/raven-agents/apiserver/application"
 	"github.com/taichu-lang/raven-agents/apiserver/domain"
-	"github.com/taichu-lang/raven-agents/apiserver/handler/middlewares"
 	"github.com/taichu-lang/raven-agents/pkg/database"
 	"github.com/taichu-lang/raven-agents/pkg/event"
 )
@@ -46,8 +45,7 @@ func (h *ChatHandler) chat(c *gin.Context) {
 	h.logger.Debug("accept chat message", "conversation_id", id, "message", request)
 
 	ctx := c.Request.Context()
-	userID, _ := middlewares.UserIDFromContext(ctx)
-	events, err := h.service.Chat(ctx, &request, userID)
+	events, err := h.service.Chat(ctx, &request)
 	if err != nil {
 		status := http.StatusInternalServerError
 		if errors.Is(err, agent.ErrSkillNotFound) || errors.Is(err, application.ErrMediaUnavailable) {

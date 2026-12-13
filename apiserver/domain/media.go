@@ -8,7 +8,9 @@ type Media struct {
 	Size      int64  `json:"size"`
 	Width     int    `json:"width,omitzero"`
 	Height    int    `json:"height,omitzero"`
-	Prompt    string `json:"prompt,omitzero"`
+	// Name is the file name of an uploaded media.
+	Name   string `json:"name,omitzero"`
+	Prompt string `json:"prompt,omitzero"`
 
 	// OriginConversationID is the conversation a generated media was made in.
 	OriginConversationID string `json:"origin_conversation_id,omitzero"`
@@ -23,8 +25,11 @@ const MediaPurposeMask = "mask"
 
 type MediaPageRequest struct {
 	Source string `form:"source"`
-	From   int64  `form:"from"`
-	Limit  int64  `form:"limit"`
+	// Kind filters by the kinds of media, comma separated, ex: "image,pdf"; empty lists every kind. The kinds
+	// are named as the input modalities of the models: image, pdf, text.
+	Kind  string `form:"kind"`
+	From  int64  `form:"from"`
+	Limit int64  `form:"limit"`
 }
 
 // MediaPage is one cursor page of the media library; Next is the from of the following page, 0 at the end.

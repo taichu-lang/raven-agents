@@ -3,8 +3,11 @@ package underlying
 import (
 	"encoding/base64"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -52,11 +55,49 @@ const (
 	MediaTypeImagePNG  MediaType = "image/png"
 	MediaTypeImageWebP MediaType = "image/webp"
 	MediaTypeImageGIF  MediaType = "image/gif"
+
+	// MediaTypePDF and MediaTypeMarkdown are documents: users attach them to text turns only.
+	MediaTypePDF      MediaType = "application/pdf"
+	MediaTypeMarkdown MediaType = "text/markdown"
 )
 
 func (m MediaType) Image() bool {
 	switch m {
 	case MediaTypeImageJPG, MediaTypeImagePNG, MediaTypeImageWebP, MediaTypeImageGIF:
+		return true
+	default:
+		return false
+	}
+}
+
+// MediaKind groups the media types by the input modality of a model that takes them, named as the catalog
+// names the modalities (see Modalities): a model with "pdf" input takes the media of kind pdf.
+type MediaKind string
+
+const (
+	MediaKindImage MediaKind = "image"
+	MediaKindPDF   MediaKind = "pdf"
+	MediaKindText  MediaKind = "text"
+)
+
+// Kind returns the kind of the media type, empty for an unknown type.
+func (m MediaType) Kind() MediaKind {
+	switch {
+	case m.Image():
+		return MediaKindImage
+	case m == MediaTypePDF:
+		return MediaKindPDF
+	case m == MediaTypeMarkdown:
+		return MediaKindText
+	default:
+		return ""
+	}
+}
+
+// Document reports whether the media is a document (pdf or markdown) rather than an image.
+func (m MediaType) Document() bool {
+	switch m {
+	case MediaTypePDF, MediaTypeMarkdown:
 		return true
 	default:
 		return false
@@ -178,15 +219,23 @@ func (t ToolResultContent) Kind() ContentKind {
 }
 
 func (t *ToolResultContent) MarshalJSON() ([]byte, error) {
+	return json.Marshal(t.tagged())
+}
+
+// MarshalJSONTo passes the options of the encoder down to Media, so that LogMarshalers reach the nested media.
+func (t *ToolResultContent) MarshalJSONTo(enc *jsontext.Encoder) error {
+	return jsonv2.MarshalEncode(enc, t.tagged())
+}
+
+func (t *ToolResultContent) tagged() any {
 	type alias ToolResultContent
-	tmp := struct {
+	return struct {
 		*alias
 		Type ContentKind `json:"type"`
 	}{
 		alias: (*alias)(t),
 		Type:  t.Kind(),
 	}
-	return json.Marshal(tmp)
 }
 
 // ReasoningContent carries the reasoning produced by a reasoning model. Summary holds the human-readable
@@ -238,6 +287,9 @@ type MediaContent struct {
 	// media cannot be shown to a model.
 	Alt string `json:"alt,omitzero"`
 
+	// Name is the file name of an uploaded media, ex: the name of an attached document.
+	Name string `json:"name,omitzero"`
+
 	// URL is where a client loads a media library reference from. It is set on the copies presented to clients
 	// only, and never stored.
 	URL string `json:"url,omitzero"`
@@ -250,6 +302,12 @@ func NewMediaReference(id string, media MediaType, alt string) *MediaContent {
 		URI:       MediaURIScheme + id,
 		Alt:       alt,
 	}
+}
+
+// WithName sets the file name of the media and returns it.
+func (m *MediaContent) WithName(name string) *MediaContent {
+	m.Name = name
+	return m
 }
 
 // MediaID returns the media library id the content references, if it is a reference.
@@ -515,4 +573,88 @@ func unmarshalMessageContent(data json.RawMessage) (MessageContent, error) {
 	}
 
 	return content, nil
+}
+
+const (
+	// LogTagImageBase64 stands in for base64 image data in logs.
+	LogTagImageBase64 = "<image_base64>"
+	// LogTagBase64 stands in for base64 data of a non-image media in logs.
+	LogTagBase64 = "<base64>"
+	// LogTagEncryptedThinking stands in for the encrypted reasoning payload in logs.
+	LogTagEncryptedThinking = "<encrypted_thinking>"
+)
+
+func base64LogTag(media MediaType) string {
+	if strings.HasPrefix(string(media), "image/") {
+		return LogTagImageBase64
+	}
+
+	return LogTagBase64
+}
+
+// RedactDataURL replaces the payload of a base64 data URL with a tag for logging, ex:
+// data:image/png;base64,<image_base64>. Any other uri is returned as is.
+func RedactDataURL(uri string) string {
+	header, _, ok := strings.Cut(uri, ";base64,")
+	media, isDataURL := strings.CutPrefix(header, "data:")
+	if !ok || !isDataURL {
+		return uri
+	}
+
+	return header + ";base64," + base64LogTag(MediaType(media))
+}
+
+// LogMarshalers replace the bulky payloads of message contents (base64 media, encrypted reasoning) with tags
+// when marshaling for logs; the persisted and wire formats are untouched. A new content type carrying such a
+// payload adds its marshaler here. A type that nests contents in a custom MarshalJSON must also implement
+// MarshalJSONTo with jsonv2.MarshalEncode, otherwise the marshalers stop at it (see ToolResultContent). Each
+// marshaler encodes a local alias type: encoding the type itself would invoke the same marshaler and recurse.
+var LogMarshalers = jsonv2.JoinMarshalers(
+	jsonv2.MarshalToFunc(func(enc *jsontext.Encoder, m *MediaContent) error {
+		type alias MediaContent
+		redacted := struct {
+			*alias
+			URI  string      `json:"uri,omitzero"`
+			Data string      `json:"data,omitzero"`
+			Type ContentKind `json:"type"`
+		}{
+			alias: (*alias)(m),
+			URI:   RedactDataURL(m.URI),
+			Type:  m.Kind(),
+		}
+		if len(m.Data) > 0 {
+			redacted.Data = base64LogTag(m.MediaType)
+		}
+		return jsonv2.MarshalEncode(enc, redacted)
+	}),
+	jsonv2.MarshalToFunc(func(enc *jsontext.Encoder, r *ReasoningContent) error {
+		type alias ReasoningContent
+		redacted := struct {
+			*alias
+			EncryptedContent string      `json:"encrypted_content,omitzero"`
+			Type             ContentKind `json:"type"`
+		}{
+			alias: (*alias)(r),
+			Type:  r.Kind(),
+		}
+		if r.EncryptedContent != "" {
+			redacted.EncryptedContent = LogTagEncryptedThinking
+		}
+		return jsonv2.MarshalEncode(enc, redacted)
+	}),
+)
+
+// LogValue marshals value for a log record with LogMarshalers and the given extra marshalers, so the record
+// carries it as nested JSON without bulky payloads. It is meant for the LogValue method of slog.LogValuer.
+func LogValue(value any, marshalers ...*jsonv2.Marshalers) slog.Value {
+	body, err := jsonv2.Marshal(
+		value,
+		jsonv2.WithMarshalers(jsonv2.JoinMarshalers(append([]*jsonv2.Marshalers{LogMarshalers}, marshalers...)...)),
+		jsontext.AllowInvalidUTF8(true),
+	)
+	if err != nil {
+		return slog.StringValue("!ERROR:" + err.Error())
+	}
+
+	return slog.AnyValue(json.RawMessage(body))
 }

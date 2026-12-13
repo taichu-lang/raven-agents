@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"io"
 	"log/slog"
@@ -62,7 +64,7 @@ func (p *Provider) GenText(
 			"options",
 			opts,
 			"body",
-			string(body),
+			params,
 		)
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.options.ChatURL, bytes.NewReader(body))
@@ -238,4 +240,36 @@ func (p *Provider) newResponsesParams(
 	}
 
 	return params
+}
+
+// logMarshalers replace the bulky payloads of the request (base64 images and files, encrypted reasoning) with
+// tags when logging it. A new input type carrying such a payload adds its marshaler here. Each marshaler
+// encodes a local alias type: encoding the type itself would invoke the same marshaler again and recurse.
+var logMarshalers = jsonv2.JoinMarshalers(
+	// InputImage and InputFile are embedded in InputMessageContent, whose fields are inlined, so a marshaler
+	// registered for them would never run: the redaction happens on the enclosing content instead.
+	jsonv2.MarshalToFunc(func(enc *jsontext.Encoder, content *InputMessageContent) error {
+		type alias InputMessageContent
+		redacted := alias(*content)
+		if content.InputImage != nil {
+			redacted.InputImage = &InputImage{ImageURL: underlying.RedactDataURL(content.ImageURL)}
+		}
+		if content.InputFile != nil {
+			redacted.InputFile = &InputFile{FileURL: underlying.RedactDataURL(content.FileURL)}
+		}
+		return jsonv2.MarshalEncode(enc, redacted)
+	}),
+	jsonv2.MarshalToFunc(func(enc *jsontext.Encoder, reasoning *ReasoningItem) error {
+		type alias ReasoningItem
+		redacted := alias(*reasoning)
+		if redacted.EncryptedContent != "" {
+			redacted.EncryptedContent = underlying.LogTagEncryptedThinking
+		}
+		return jsonv2.MarshalEncode(enc, redacted)
+	}),
+)
+
+// LogValue logs the request with bulky payloads replaced by tags.
+func (p *ResponsesParams) LogValue() slog.Value {
+	return underlying.LogValue(p, logMarshalers)
 }

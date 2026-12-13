@@ -45,6 +45,9 @@ type MediaModel struct {
 	// SHA256 is the hex digest of the bytes; an upload matching a live media of the same user reuses it.
 	SHA256 string `bun:"sha256,notnull"`
 
+	// Name is the file name of an uploaded media, empty for a generated one.
+	Name string `bun:"name,notnull"`
+
 	// Prompt is the prompt of a generated media.
 	Prompt string `bun:"prompt,notnull"`
 
@@ -104,11 +107,13 @@ func (s *MediaStore) FindBySHA256(ctx context.Context, userID int64, digest stri
 }
 
 // List returns one cursor page of the user's live media, newest first. from is the id of the last item of the
-// previous page, zero starts from the newest; an empty source lists every source but the masks.
+// previous page, zero starts from the newest; an empty source lists every source but the masks, empty media
+// types every media type.
 func (s *MediaStore) List(
 	ctx context.Context,
 	userID int64,
 	source MediaSource,
+	mediaTypes []string,
 	from, limit int64,
 ) ([]*MediaModel, error) {
 	items := make([]*MediaModel, 0)
@@ -122,6 +127,10 @@ func (s *MediaStore) List(
 		query = query.Where("source = ?", source)
 	} else {
 		query = query.Where("source != ?", MediaSourceMask)
+	}
+
+	if len(mediaTypes) > 0 {
+		query = query.Where("media_type IN (?)", bun.List(mediaTypes))
 	}
 
 	if from > 0 {

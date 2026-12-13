@@ -4,6 +4,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
 	"strconv"
 
@@ -57,7 +58,7 @@ func (h *MediaHandler) upload(c *gin.Context) {
 
 	ctx := c.Request.Context()
 	userID, _ := middlewares.UserIDFromContext(ctx)
-	media, err := h.service.Upload(ctx, userID, body, c.PostForm("purpose"))
+	media, err := h.service.Upload(ctx, userID, body, file.Filename, c.PostForm("purpose"))
 	if err != nil {
 		h.fail(c, err)
 		return
@@ -136,6 +137,13 @@ func (h *MediaHandler) content(c *gin.Context) {
 	c.Header("Cache-Control", "private, max-age=3600")
 	c.Header("Content-Length", strconv.FormatInt(object.Size, 10))
 	c.Header("Content-Type", object.ContentType)
+	if object.Name != "" {
+		// Inline, so a pdf opens in the browser viewer; the name is used when it is saved.
+		c.Header(
+			"Content-Disposition",
+			mime.FormatMediaType("inline", map[string]string{"filename": object.Name}),
+		)
+	}
 	c.Status(http.StatusOK)
 	if _, err := io.Copy(c.Writer, object.Body); err != nil {
 		h.logger.Warn("failed to stream media content", "media_id", c.Param("id"), "err", err)

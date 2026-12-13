@@ -9,6 +9,7 @@ CREATE TABLE IF NOT EXISTS media (
     height                 INTEGER NOT NULL DEFAULT 0,
     object_key             VARCHAR(128) NOT NULL,
     sha256                 VARCHAR(64) NOT NULL,
+    name                   VARCHAR(255) NOT NULL DEFAULT '',
     prompt                 TEXT NOT NULL DEFAULT '',
     origin_conversation_id VARCHAR(64) NOT NULL DEFAULT '',
     origin_message_id      VARCHAR(128) NOT NULL DEFAULT '',

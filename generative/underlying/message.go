@@ -1,6 +1,7 @@
 package underlying
 
 import (
+	"log/slog"
 	"strings"
 
 	"github.com/google/uuid"
@@ -44,6 +45,22 @@ type ResponseChunk struct {
 	Message
 	Type         ResponseChunkType `json:"type"`
 	FinishReason string            `json:"finish_reason,omitzero"`
+}
+
+// LogValue logs the contents with bulky payloads replaced by tags.
+func (c MessageContents) LogValue() slog.Value {
+	return LogValue(c)
+}
+
+// LogValue logs the message with bulky payloads replaced by tags.
+func (m *Message) LogValue() slog.Value {
+	return LogValue(m)
+}
+
+// LogValue logs the chunk with bulky payloads replaced by tags. It is required next to Message.LogValue, which
+// would otherwise be promoted and log the embedded message only.
+func (c *ResponseChunk) LogValue() slog.Value {
+	return LogValue(c)
 }
 
 func (c MessageContents) CollectText() string {

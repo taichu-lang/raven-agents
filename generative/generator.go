@@ -93,6 +93,22 @@ func NewProvider(options *underlying.ProviderOptions) underlying.Provider {
 	return openai.NewProvider(options)
 }
 
+// documentsOf returns the documents attached to a user message; only users attach documents.
+func documentsOf(message *underlying.Message) []*underlying.MediaContent {
+	documents := make([]*underlying.MediaContent, 0)
+	if message.Role != underlying.RoleUser {
+		return documents
+	}
+
+	for _, content := range message.Contents {
+		if media, ok := content.(*underlying.MediaContent); ok && media.MediaType.Document() {
+			documents = append(documents, media)
+		}
+	}
+
+	return documents
+}
+
 // mediaOf returns the images of the message, including those of its tool results.
 func mediaOf(message *underlying.Message) []*underlying.MediaContent {
 	images := make([]*underlying.MediaContent, 0)

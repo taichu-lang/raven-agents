@@ -85,12 +85,12 @@ func (s *ChatService) Media() *MediaService {
 func (s *ChatService) Chat(
 	ctx context.Context,
 	req *domain.ChatRequest,
-	userID int64,
 ) (<-chan *event.Event, error) {
 	if req.Kind == underlying.ModelKindImage && s.media == nil {
 		return nil, errors.New("media store is required in image generation")
 	}
 
+	userID, _ := middlewares.UserIDFromContext(ctx)
 	c, err := s.createConversationIfAbsent(ctx, req.ConversationID, userID)
 	if err != nil {
 		s.logger.Error("database error", "err", err)
@@ -103,7 +103,7 @@ func (s *ChatService) Chat(
 	subscription := bus.Subscribe()
 
 	// The title is always written by the chat model: an image model cannot write text.
-	titleGen := s.NewTitleGeneration(ctx, c, req.Text, bus, providerContext.textProvider)
+	titleGen := s.NewTitleGeneration(ctx, c, req.Prompt, bus, providerContext.textProvider)
 	options := &agent.AgentOptions{
 		Name:           fmt.Sprintf("main-#%d", c.ID),
 		UserID:         strconv.FormatInt(userID, 10),
@@ -250,7 +250,7 @@ func (s *ChatService) handleTextTurn(
 		contents = append(contents, attachment)
 	}
 
-	skills := s.resolveSkills(req.Metadata.Skills)
+	skills := s.resolveSkills(req.TextParams.Skills)
 	messages := make([]*underlying.Message, 0, 1+len(skills))
 	messages = append(messages, underlying.NewMessage(underlying.RoleUser, contents))
 	for _, skill := range skills {
@@ -266,19 +266,19 @@ func (s *ChatService) handleTextTurn(
 }
 
 func (s *ChatService) renderUserInput(req *domain.ChatRequest) string {
-	if len(req.Metadata.Selections) == 0 {
-		return req.Text
+	if len(req.TextParams.Selections) == 0 {
+		return req.Prompt
 	}
 
-	if prompt, err := s.prompt.RenderSelection(req.Text, req.Metadata.Selections); err != nil {
+	if prompt, err := s.prompt.RenderSelection(req.Prompt, req.TextParams.Selections); err != nil {
 		s.logger.Error(
 			"failed to render prompt for user selections",
 			"err",
 			err,
 			"selections",
-			req.Metadata.Selections,
+			req.TextParams.Selections,
 		)
-		return req.Text
+		return req.Prompt
 	} else {
 		return prompt
 	}
@@ -337,15 +337,19 @@ func (s *ChatService) prepareProviderContext(
 // as references.
 func (s *ChatService) handleImageTurn(ctx context.Context, a *agent.Agent, req *domain.ChatRequest) error {
 	userID, _ := middlewares.UserIDFromContext(ctx)
-	input := &agent.ImageInput{Prompt: req.Text, AspectRatio: req.Metadata.AspectRatio}
-	if req.PrimaryImage != "" {
-		primary, err := s.media.Reference(ctx, userID, req.PrimaryImage)
+	input := &agent.ImageInput{Prompt: req.Prompt, AspectRatio: req.ImageParams.AspectRatio}
+	if req.ImageParams.Primary != "" {
+		primary, err := s.media.Reference(ctx, userID, req.ImageParams.Primary)
 		if err != nil {
 			return err
 		}
 
 		if primary == nil {
 			return errors.New("primary image not found")
+		}
+
+		if !primary.MediaType.Image() {
+			return errors.New("the primary media must be an image")
 		}
 
 		input.Images = append(input.Images, primary)
@@ -356,13 +360,19 @@ func (s *ChatService) handleImageTurn(ctx context.Context, a *agent.Agent, req *
 		return err
 	}
 
+	for _, attachment := range attachments {
+		if !attachment.MediaType.Image() {
+			return errors.New("only images can be attached in image mode")
+		}
+	}
+
 	input.Images = append(input.Images, attachments...)
-	if req.MaskImage != "" {
-		if req.PrimaryImage == "" {
+	if req.ImageParams.Mask != "" {
+		if req.ImageParams.Primary == "" {
 			return errors.New("mask image needs a primary image")
 		}
 
-		input.Mask, err = s.media.Reference(ctx, userID, req.MaskImage)
+		input.Mask, err = s.media.Reference(ctx, userID, req.ImageParams.Mask)
 		if err != nil {
 			return err
 		}
@@ -383,9 +393,9 @@ func (s *ChatService) handleImageTurn(ctx context.Context, a *agent.Agent, req *
 func (s *ChatService) resolveAttachments(
 	ctx context.Context,
 	userID int64,
-	attachments []domain.Attachment,
+	mediaIDs []string,
 ) ([]*underlying.MediaContent, error) {
-	if len(attachments) == 0 {
+	if len(mediaIDs) == 0 {
 		return nil, nil
 	}
 
@@ -393,19 +403,19 @@ func (s *ChatService) resolveAttachments(
 		return nil, ErrMediaUnavailable
 	}
 
-	if len(attachments) > maxAttachments {
+	if len(mediaIDs) > maxAttachments {
 		return nil, fmt.Errorf("at most %d attachments", maxAttachments)
 	}
 
-	references := make([]*underlying.MediaContent, 0, len(attachments))
-	for _, attachment := range attachments {
-		reference, err := s.media.Reference(ctx, userID, attachment.MediaID)
+	references := make([]*underlying.MediaContent, 0, len(mediaIDs))
+	for _, mediaID := range mediaIDs {
+		reference, err := s.media.Reference(ctx, userID, mediaID)
 		if err != nil {
 			return nil, err
 		}
 
 		if reference == nil {
-			return nil, fmt.Errorf("attachment %q not found", attachment.MediaID)
+			return nil, fmt.Errorf("attachment %q not found", mediaID)
 		}
 
 		references = append(references, reference)

@@ -17,9 +17,11 @@ import (
 	"log/slog"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/taichu-lang/raven-agents/apiserver/configs"
 	"github.com/taichu-lang/raven-agents/apiserver/domain"
@@ -34,7 +36,7 @@ var (
 	ErrMediaUnavailable = errors.New("media library is not available")
 
 	ErrMediaTooLarge    = errors.New("media is too large")
-	ErrMediaUnsupported = errors.New("unsupported media type, use png, jpeg or webp")
+	ErrMediaUnsupported = errors.New("unsupported media type, use png, jpeg, webp, pdf or markdown")
 
 	// ErrMediaURLInvalid is returned for a content url whose signature is wrong or expired.
 	ErrMediaURLInvalid = errors.New("invalid or expired media url")
@@ -44,9 +46,81 @@ var (
 const mediaURLTTL = time.Hour
 
 var supportedMediaTypes = map[string]underlying.MediaType{
-	"image/png":  underlying.MediaTypeImagePNG,
-	"image/jpeg": underlying.MediaTypeImageJPG,
-	"image/webp": underlying.MediaTypeImageWebP,
+	"image/png":       underlying.MediaTypeImagePNG,
+	"image/jpeg":      underlying.MediaTypeImageJPG,
+	"image/webp":      underlying.MediaTypeImageWebP,
+	"application/pdf": underlying.MediaTypePDF,
+}
+
+// libraryMediaTypes are the media types the library holds.
+var libraryMediaTypes = []underlying.MediaType{
+	underlying.MediaTypeImagePNG,
+	underlying.MediaTypeImageJPG,
+	underlying.MediaTypeImageWebP,
+	underlying.MediaTypePDF,
+	underlying.MediaTypeMarkdown,
+}
+
+// mediaTypesOfKinds returns the media types of the comma separated kinds, ex: "image,pdf"; none filters
+// nothing.
+func mediaTypesOfKinds(kinds string) ([]string, error) {
+	mediaTypes := make([]string, 0)
+	for kind := range strings.SplitSeq(kinds, ",") {
+		kind = strings.TrimSpace(kind)
+		if kind == "" {
+			continue
+		}
+
+		found := false
+		for _, mediaType := range libraryMediaTypes {
+			if string(mediaType.Kind()) == kind {
+				mediaTypes = append(mediaTypes, string(mediaType))
+				found = true
+			}
+		}
+
+		if !found {
+			return nil, fmt.Errorf("unknown media kind %q", kind)
+		}
+	}
+
+	return mediaTypes, nil
+}
+
+// maxMediaNameLength bounds the stored file name, as the name column does.
+const maxMediaNameLength = 255
+
+// detectMediaType sniffs the media type from the bytes rather than trusting the client. Markdown has no magic
+// bytes: it is accepted as utf-8 text whose file name has a markdown extension.
+func detectMediaType(data []byte, name string) (underlying.MediaType, bool) {
+	sniffed := http.DetectContentType(data)
+	if mediaType, ok := supportedMediaTypes[sniffed]; ok {
+		return mediaType, true
+	}
+
+	extension := strings.ToLower(filepath.Ext(name))
+	if strings.HasPrefix(sniffed, "text/plain") && (extension == ".md" || extension == ".markdown") &&
+		utf8.Valid(data) {
+		return underlying.MediaTypeMarkdown, true
+	}
+
+	return "", false
+}
+
+// sanitizeMediaName keeps the base name of an uploaded file, within the length of the name column.
+func sanitizeMediaName(name string) string {
+	name = strings.TrimSpace(filepath.Base(strings.ReplaceAll(name, "\\", "/")))
+	if name == "." || name == "/" {
+		return ""
+	}
+
+	// Trim whole runes, so a multi-byte character is never cut.
+	for len(name) > maxMediaNameLength {
+		_, size := utf8.DecodeLastRuneInString(name)
+		name = name[:len(name)-size]
+	}
+
+	return name
 }
 
 // MediaService owns the media library: the bytes live in the object store, the records in the media table.
@@ -96,13 +170,15 @@ func NewMediaService(
 	}, nil
 }
 
-// Upload stores an uploaded file in the user's library. The media type is sniffed from the bytes rather than
-// trusted from the client; a file the user already uploaded for the same purpose returns the existing media.
-// The purpose is empty for a library file, or domain.MediaPurposeMask for the mask of an image edit.
+// Upload stores an uploaded file in the user's library: an image, a pdf or a markdown document. The media type
+// is sniffed from the bytes rather than trusted from the client; a file the user already uploaded for the same
+// purpose returns the existing media. The purpose is empty for a library file, or domain.MediaPurposeMask for
+// the mask of an image edit.
 func (s *MediaService) Upload(
 	ctx context.Context,
 	userID int64,
 	body io.Reader,
+	name string,
 	purpose string,
 ) (*domain.Media, error) {
 	source := infrastructure.MediaSourceUploaded
@@ -123,7 +199,8 @@ func (s *MediaService) Upload(
 		return nil, ErrMediaTooLarge
 	}
 
-	mediaType, ok := supportedMediaTypes[http.DetectContentType(data)]
+	name = sanitizeMediaName(name)
+	mediaType, ok := detectMediaType(data, name)
 	if !ok {
 		return nil, ErrMediaUnsupported
 	}
@@ -144,6 +221,7 @@ func (s *MediaService) Upload(
 
 	model, err := s.save(ctx, userID, data, mediaType, &infrastructure.MediaModel{
 		Source: source,
+		Name:   name,
 	})
 	if err != nil {
 		return nil, err
@@ -181,7 +259,12 @@ func (s *MediaService) List(
 		return nil, fmt.Errorf("unknown media source %q", req.Source)
 	}
 
-	models, err := s.store.List(ctx, userID, source, max(req.From, 0), limit)
+	mediaTypes, err := mediaTypesOfKinds(req.Kind)
+	if err != nil {
+		return nil, err
+	}
+
+	models, err := s.store.List(ctx, userID, source, mediaTypes, max(req.From, 0), limit)
 	if err != nil {
 		return nil, err
 	}
@@ -222,8 +305,14 @@ func (s *MediaService) Delete(ctx context.Context, userID int64, id string) erro
 	return nil
 }
 
+// MediaObject is the content of a media with the file name it was uploaded with, empty for a generated one.
+type MediaObject struct {
+	*blob.Object
+	Name string
+}
+
 // Content opens the bytes of a media authorized by a signed url.
-func (s *MediaService) Content(ctx context.Context, id string, query url.Values) (*blob.Object, error) {
+func (s *MediaService) Content(ctx context.Context, id string, query url.Values) (*MediaObject, error) {
 	expires, err := strconv.ParseInt(query.Get("exp"), 10, 64)
 	signature := []byte(query.Get("sig"))
 	if err != nil || time.Now().Unix() > expires || !hmac.Equal([]byte(s.sign(id, expires)), signature) {
@@ -244,7 +333,11 @@ func (s *MediaService) Content(ctx context.Context, id string, query url.Values)
 		return nil, database.ErrRecordNotFound
 	}
 
-	return object, err
+	if err != nil {
+		return nil, err
+	}
+
+	return &MediaObject{Object: object, Name: model.Name}, nil
 }
 
 // Reference returns the message reference of the user's media, ex: for an attachment, or nil when the user has
@@ -259,7 +352,12 @@ func (s *MediaService) Reference(
 		return nil, err
 	}
 
-	return underlying.NewMediaReference(model.MediaID, underlying.MediaType(model.MediaType), model.Prompt), nil
+	reference := underlying.NewMediaReference(
+		model.MediaID,
+		underlying.MediaType(model.MediaType),
+		model.Prompt,
+	)
+	return reference.WithName(model.Name), nil
 }
 
 // ForUser binds the library to the user and conversation of a request, as the agent sees it.
@@ -318,6 +416,7 @@ func (s *MediaService) load(ctx context.Context, userID int64, id string) (*unde
 
 	media := underlying.NewMediaContentFromData(underlying.MediaType(model.MediaType), data)
 	media.Alt = model.Prompt
+	media.Name = model.Name
 	return media, nil
 }
 
@@ -367,6 +466,7 @@ func (s *MediaService) present(model *infrastructure.MediaModel) *domain.Media {
 		Size:                 model.Size,
 		Width:                model.Width,
 		Height:               model.Height,
+		Name:                 model.Name,
 		Prompt:               model.Prompt,
 		OriginConversationID: model.OriginConversationID,
 		URL:                  s.SignedURL(model.MediaID),

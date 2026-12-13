@@ -51,6 +51,11 @@ func (c *Catalog) AcceptsImage() bool {
 	return slices.Contains(c.Modalities.Input, "image")
 }
 
+// AcceptsPDF reports whether the model takes pdf documents as input.
+func (c *Catalog) AcceptsPDF() bool {
+	return slices.Contains(c.Modalities.Input, "pdf")
+}
+
 func (c *Catalog) Kind() ModelKind {
 	if slices.Contains(c.Modalities.Output, "image") {
 		return ModelKindImage

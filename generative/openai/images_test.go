@@ -334,3 +334,21 @@ func TestGenerateImageBlockingAgainstServer(t *testing.T) {
 		t.Fatalf("unexpected usage: %+v", result.Usage)
 	}
 }
+
+func TestPDFContentFeedsFileInput(t *testing.T) {
+	pdf := underlying.NewMediaContentFromData(underlying.MediaTypePDF, []byte("%PDF")).WithName("report.pdf")
+	items := inputItemsFromMessage(&underlying.Message{
+		Role:     underlying.RoleUser,
+		Contents: underlying.MessageContents{underlying.NewTextContent("summarize"), pdf},
+	})
+
+	content := items[0].InputMessage.Content
+	if len(content) != 2 || content[1].Type != InputTypeFile {
+		t.Fatalf("the pdf did not reach input_file: %+v", content)
+	}
+
+	file := content[1].InputFile
+	if file.Filename != "report.pdf" || file.FileData != "data:application/pdf;base64,JVBERg==" {
+		t.Fatalf("unexpected input_file %+v", file)
+	}
+}
