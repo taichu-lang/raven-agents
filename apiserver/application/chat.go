@@ -112,8 +112,9 @@ func (s *ChatService) Chat(
 		Generator:      providerContext.MainProvider(),
 		SkillDirs:      []string{s.skillsDir},
 		// Plugins installed on the request context contribute their LLM middlewares; the chat service stays
-		// unaware of what they are.
-		Middlewares: s.middlewares(ctx, userID, req.ConversationID, req.Model, req.Kind),
+		// unaware of what they are. They get the model that actually runs: the request may leave it out to use
+		// the default one.
+		Middlewares: s.middlewares(ctx, userID, req.ConversationID, providerContext.MainModel(), req.Kind),
 	}
 
 	// The tools only serve the chat model; the image model takes none.
@@ -290,6 +291,15 @@ type ProviderContext struct {
 	textProvider  *underlying.ProviderOptions
 	imageModel    string
 	imageProvider *underlying.ProviderOptions
+}
+
+// MainModel returns the id of the model MainProvider serves.
+func (p *ProviderContext) MainModel() string {
+	if p.kind == underlying.ModelKindText {
+		return p.textModel
+	}
+
+	return p.imageModel
 }
 
 func (p *ProviderContext) MainProvider() *underlying.ProviderOptions {

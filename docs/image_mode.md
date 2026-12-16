@@ -44,8 +44,9 @@ type Generator interface {
 ```
 
 - `generative.Runner`: the text generator, unchanged.
-- `generative.ImageRunner`: wraps `GenImage` / `GenImageStream` behind the same middleware chain (logger and the
-  extra middlewares such as metering), so image calls are logged and billed like text calls.
+- `generative.ImageRunner`: wraps the whole generation (loading the source images, `GenImage`, saving the results)
+  with the middlewares that implement `generative.ImageMiddleware`, such as metering; the other middlewares only
+  concern text calls and are skipped. A middleware sees a success only when the images are saved.
 
 `ImageRunner.Run`:
 

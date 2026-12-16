@@ -18,6 +18,9 @@ type ImageRunner struct {
 	logger     *slog.Logger
 	underlying underlying.Provider
 	media      underlying.MediaStore
+
+	// entrypoint combines all the middlewares.
+	entrypoint ImageRunFunc
 }
 
 // ImageOutput is the outcome of one image generation: the assistant message carrying the references of the
@@ -27,24 +30,31 @@ type ImageOutput struct {
 	Usage   *underlying.UsageContent
 }
 
-// NewImageRunner builds the runner of the image model; the generated images are saved into the media store.
-//
-// TODO(Leo): add middlewares.
+// NewImageRunner builds the runner of the image model; the generated images are saved into the media store. Only
+// the middlewares that implement ImageMiddleware wrap the generations.
 func NewImageRunner(
 	options *underlying.ProviderOptions,
 	store underlying.MediaStore,
-	_ ...Middleware,
+	middlewares ...Middleware,
 ) *ImageRunner {
-	return &ImageRunner{
+	a := &ImageRunner{
 		logger:     slog.Default().With("runner", "image"),
 		underlying: NewProvider(options),
 		media:      store,
 	}
+	a.entrypoint = compileImageChain(a.generate, middlewares)
+
+	return a
 }
 
 // Generate resolves the media library references of the request, calls the image model and saves the images
-// it returns. The mask, if any, applies to the first image.
+// it returns. The mask, if any, applies to the first image. The middlewares wrap all of it, so they see a
+// success only when the images are saved.
 func (a *ImageRunner) Generate(ctx context.Context, request *underlying.ImageRequest) (*ImageOutput, error) {
+	return a.entrypoint(ctx, request)
+}
+
+func (a *ImageRunner) generate(ctx context.Context, request *underlying.ImageRequest) (*ImageOutput, error) {
 	if len(request.Images) > MaxSourceImages {
 		return nil, fmt.Errorf("at most %d source images, got %d", MaxSourceImages, len(request.Images))
 	}

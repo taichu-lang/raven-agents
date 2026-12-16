@@ -50,7 +50,8 @@ type AgentOptions struct {
 	WorkDir string
 
 	// Middlewares are appended to the default LLM middleware chain, so they wrap every LLM call of the agent,
-	// one per iteration. They run closest to the provider.
+	// one per iteration. They run closest to the provider. The ones implementing generative.ImageMiddleware
+	// wrap the image generations too.
 	Middlewares []generative.Middleware
 
 	// Compact configures context compaction; nil selects the defaults. Compaction stays disabled when a context

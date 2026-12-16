@@ -192,6 +192,7 @@ func TestLatestGeneratedImage(t *testing.T) {
 // The request is checked and its references resolved before the image model is called.
 func TestImageRunnerGenerateRejects(t *testing.T) {
 	runner := &ImageRunner{media: memoryMedia{"med_a": []byte("a")}}
+	runner.entrypoint = runner.generate
 	tooMany := make([]*underlying.MediaContent, 0, MaxSourceImages+1)
 	for range MaxSourceImages + 1 {
 		tooMany = append(tooMany, reference("med_a"))
