@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -135,14 +136,32 @@ func (t *TextContent) MarshalJSON() ([]byte, error) {
 	return json.Marshal(tmp)
 }
 
-type UsageContent struct {
-	// Input is including CacheRead and CacheWrite.
+// ModalityUsage is the token usage of one modality, counted the way it is priced: Input, Output, CacheRead and
+// CacheWrite have a price each and never overlap, so the cost is the sum of count × price. The adapters convert
+// what the providers report into these four, ex: they take the cached tokens out of the input, and add the
+// thoughts billed as output to the output. The size of the whole prompt is Input + CacheRead + CacheWrite.
+//
+// It is embedded in UsageContent, so it must not define MarshalJSON.
+type ModalityUsage struct {
 	Input      int64 `json:"input,omitzero"`
 	Output     int64 `json:"output,omitzero"`
-	Total      int64 `json:"total,omitzero"`
 	CacheRead  int64 `json:"cache_read,omitzero"`
 	CacheWrite int64 `json:"cache_write,omitzero"`
-	Reasoning  int64 `json:"reasoning,omitzero"`
+
+	// Reasoning is the part of Output spent on reasoning. It is informative and has no price of its own.
+	Reasoning int64 `json:"reasoning,omitzero"`
+}
+
+type UsageContent struct {
+	// ModalityUsage is the text usage, plus whatever the provider does not split by modality, ex: the images a
+	// chat model reads.
+	ModalityUsage
+
+	// Image is the image usage, not included in the fields above; nil when the provider does not split it.
+	Image *ModalityUsage `json:"image,omitzero"`
+
+	// Total is the sum of the four priced counts over all the modalities.
+	Total int64 `json:"total,omitzero"`
 }
 
 func (u UsageContent) Kind() ContentKind {
@@ -227,6 +246,11 @@ func (t *ToolResultContent) MarshalJSONTo(enc *jsontext.Encoder) error {
 	return jsonv2.MarshalEncode(enc, t.tagged())
 }
 
+// LogValue logs the result with the bytes of its media replaced by tags.
+func (t *ToolResultContent) LogValue() slog.Value {
+	return LogValue(t)
+}
+
 func (t *ToolResultContent) tagged() any {
 	type alias ToolResultContent
 	return struct {
@@ -256,6 +280,11 @@ func NewReasoningContent(id, summary string) *ReasoningContent {
 	}
 }
 
+// LogValue logs the reasoning with the encrypted payload replaced by a tag.
+func (r *ReasoningContent) LogValue() slog.Value {
+	return LogValue(r)
+}
+
 func (r ReasoningContent) Kind() ContentKind {
 	return ContentKindReasoning
 }
@@ -277,7 +306,7 @@ func (r *ReasoningContent) MarshalJSON() ([]byte, error) {
 const MediaURIScheme = "raven-file://"
 
 // MediaContent carries one media payload. Exactly one of URI and Data is set: URI points at the media (an
-// http(s) url, a data url, or a media library reference), Data holds the raw bytes.
+// http(s) url or a media library reference, never a data url), Data holds the raw bytes.
 type MediaContent struct {
 	MediaType MediaType `json:"media_type"`
 	URI       string    `json:"uri,omitzero"`
@@ -345,15 +374,32 @@ func (m *MediaContent) MarshalJSON() ([]byte, error) {
 	return json.Marshal(tmp)
 }
 
+// LogValue logs the media with its bytes replaced by a tag.
+func (m *MediaContent) LogValue() slog.Value {
+	return LogValue(m)
+}
+
 func (s *MediaContent) Validate() error {
 	switch {
 	case len(s.Data) > 0 && s.URI != "":
 		return errors.New("media content: data and uri are mutually exclusive")
 	case len(s.Data) == 0 && s.URI == "":
 		return errors.New("media content: one of data or uri is required")
+	case s.URI != "" && !validMediaURI(s.URI):
+		// The uri is left out of the error, as a data url would carry the whole payload.
+		return errors.New("media content: uri must be an http(s) url or a media library reference")
 	}
 
 	return nil
+}
+
+func validMediaURI(uri string) bool {
+	if id, ok := strings.CutPrefix(uri, MediaURIScheme); ok {
+		return id != ""
+	}
+
+	parsed, err := url.Parse(uri)
+	return err == nil && parsed.Host != "" && (parsed.Scheme == "http" || parsed.Scheme == "https")
 }
 
 // ImageURI returns the url a provider can read the image from: the uri, or a data url of the bytes. A media
@@ -646,6 +692,10 @@ var LogMarshalers = jsonv2.JoinMarshalers(
 
 // LogValue marshals value for a log record with LogMarshalers and the given extra marshalers, so the record
 // carries it as nested JSON without bulky payloads. It is meant for the LogValue method of slog.LogValuer.
+//
+// slog only calls the LogValue method of the logged value itself, never of the values nested in it. So every
+// struct that reaches message contents and is passed to a logger needs its own method, and a bare slice such as
+// []*Message must be wrapped with this function at the log call.
 func LogValue(value any, marshalers ...*jsonv2.Marshalers) slog.Value {
 	body, err := jsonv2.Marshal(
 		value,

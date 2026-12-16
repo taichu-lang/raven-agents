@@ -206,11 +206,21 @@ func (s *TraceSubscriber) onLLMUsage(usage *underlying.UsageContent) {
 		return
 	}
 
+	// The span reports all the modalities together.
+	input, output, cacheRead, cacheWrite := usage.Input, usage.Output, usage.CacheRead, usage.CacheWrite
+	if usage.Image != nil {
+		input += usage.Image.Input
+		output += usage.Image.Output
+		cacheRead += usage.Image.CacheRead
+		cacheWrite += usage.Image.CacheWrite
+	}
+
 	s.llmSpan.SetAttributes(
-		attribute.Int64(observability.LLMTokenCountPrompt, usage.Input),
-		attribute.Int64(observability.LLMTokenCountPromptDetailsCacheRead, usage.CacheRead),
-		attribute.Int64(observability.LLMTokenCountPromptDetailsCacheWrite, usage.CacheWrite),
-		attribute.Int64(observability.LLMTokenCountCompletion, usage.Output),
+		// The prompt of a span includes its cached tokens, which the details below break down.
+		attribute.Int64(observability.LLMTokenCountPrompt, input+cacheRead+cacheWrite),
+		attribute.Int64(observability.LLMTokenCountPromptDetailsCacheRead, cacheRead),
+		attribute.Int64(observability.LLMTokenCountPromptDetailsCacheWrite, cacheWrite),
+		attribute.Int64(observability.LLMTokenCountCompletion, output),
 		attribute.Int64(observability.LLMTokenCountCompletionDetailsReasoning, usage.Reasoning),
 		attribute.Int64(observability.LLMTokenCountTotal, usage.Total),
 	)

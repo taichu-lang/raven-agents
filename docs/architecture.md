@@ -139,6 +139,23 @@ Filter{RunIDs: {...}, Types: {...}, TypePrefixes: ["tool_call."], Tier: &Control
 
 **LLM 事件顺序约定**：`llm.usage` 必须先于 `llm.complete` 发出——消费方依赖此顺序（如 tracing 在仍处于打开状态的 LLM span 上记录 token 用量，收到 complete 即关闭 span）。对接新的 LLM 供应商时，Provider Adapter 必须保证 usage chunk 先于 final chunk 产出；若供应商在 final 之后才返回 usage，需在 adapter 侧调整顺序（现有 OpenAI adapter 在流式与非流式两种模式下均已保证）。
 
+**Usage 计数原则：按定价维度输出，在 adapter 内屏蔽 provider 差异。** 定价统一为 `input`、`output`、`cache_read`、`cache_write` 四个维度，`UsageContent` 也按这四个维度计数：
+
+- 四个值**互不重叠**，各自乘以对应单价再相加就是费用，消费方不做任何加减。
+- 归类看**按什么价格计费**，不看上游放在哪个字段。例如 Gemini 的 thought 按 output 计价，就并入 `output`；缓存 token 单独计价，就从 `input` 中扣除。
+- `reasoning` 是 `output` 中用于推理的部分，仅供展示，不参与计价。
+- `total` 是四个维度（含所有模态）之和；完整 prompt 的大小是 `input + cache_read + cache_write`（用于上下文窗口判断和 trace）。
+- 单价不同的模态分开记录，各自遵循以上规则，见 [image_generation.md](image_generation.md) 的「Usage」一节。
+
+| 维度 | OpenAI Responses | Claude Messages | Gemini Interactions |
+|---|---|---|---|
+| `input` | `input_tokens` − 缓存读写 | `input_tokens`（本就不含缓存） | `total_input_tokens` − `total_cached_tokens` |
+| `output` | `output_tokens`（已含 reasoning） | `output_tokens`（已含 thinking） | `total_output_tokens` + `total_thought_tokens` |
+| `cache_read` | `cached_tokens` | `cache_read_input_tokens` | `total_cached_tokens` |
+| `cache_write` | `cache_write_tokens` | `cache_creation_input_tokens` | — |
+
+对接新的 provider 时，在 adapter 内完成换算，并用单元测试固定映射结果。
+
 ### 3.5 State 恢复（无独立 checkpoint 表）
 
 **原则：消息日志是 source of truth，可推导的 state 不单独快照。** 对照 LangGraph checkpointer 的三层结构——逻辑上 MVCC（checkpoint 不可变、append-only、thread 持当前指针）、存储上 COW（按 channel version 结构共享）、time travel 是 fork 不是 rewind——本框架的内容侧已由 messages 表天然覆盖（append-only，粒度比 super-step 快照更细），因此**不建 checkpoints 表**。

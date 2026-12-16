@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/taichu-lang/raven-agents/generative/gemini"
 	"github.com/taichu-lang/raven-agents/generative/openai"
 	"github.com/taichu-lang/raven-agents/generative/underlying"
 )
@@ -89,8 +90,14 @@ func NewProvider(options *underlying.ProviderOptions) underlying.Provider {
 		panic(err)
 	}
 
-	// TODO(Leo): create provider based on protocol.
-	return openai.NewProvider(options)
+	// TODO(Leo): create provider based on protocol. Until then the lab of the model decides: Google models
+	// speak the Gemini api, all the others the OpenAI Responses api.
+	switch options.Catalog.Lab {
+	case underlying.LabGoogle:
+		return gemini.NewProvider(options)
+	default:
+		return openai.NewProvider(options)
+	}
 }
 
 // documentsOf returns the documents attached to a user message; only users attach documents.

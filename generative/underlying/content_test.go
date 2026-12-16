@@ -2,6 +2,7 @@ package underlying
 
 import (
 	"encoding/json"
+	"reflect"
 	"testing"
 
 	"github.com/taichu-lang/raven-agents/tool"
@@ -105,7 +106,8 @@ func TestSummaryContentRoundTrip(t *testing.T) {
 	}
 }
 
-// Media contents carry image addresses for vision understanding and generated image results; a kind missing from
+// Media contents carry image addresses for vision understanding and generated image results; a kind missing
+// from
 // unmarshalMessageContent would break conversation restore, so the round trip is guarded here.
 func TestMediaContentRoundTrip(t *testing.T) {
 	contents := MessageContents{
@@ -141,5 +143,50 @@ func TestMediaContentRoundTrip(t *testing.T) {
 	}
 	if binary.MediaType != MediaTypeImageWebP || string(binary.Data) != "webp-bytes" {
 		t.Fatalf("unexpected data content: %+v", binary)
+	}
+}
+
+func TestUsageContentRoundTrip(t *testing.T) {
+	tests := map[string]struct {
+		usage *UsageContent
+		want  string
+	}{
+		"text only": {
+			&UsageContent{
+				Input: 10, Output: 5, CacheRead: 4, CacheWrite: 3, Reasoning: 2,
+				Total: 22,
+			},
+			`{"input":10,"output":5,"cache_read":4,"cache_write":3,"reasoning":2,"total":22,"type":"usage"}`,
+		},
+		"text and image": {
+			&UsageContent{
+				Input: 44,
+				Image: &ModalityUsage{Input: 1024, Output: 515},
+				Total: 1583,
+			},
+			`{"input":44,"image":{"input":1024,"output":515},"total":1583,"type":"usage"}`,
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			data, err := json.Marshal(MessageContents{test.usage})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if want := "[" + test.want + "]"; string(data) != want {
+				t.Fatalf("unexpected json\n got %s\nwant %s", data, want)
+			}
+
+			restored, err := UnmarshalMessageContents(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			if len(restored) != 1 || !reflect.DeepEqual(restored[0], test.usage) {
+				t.Fatalf("unexpected restored usage: %+v", restored)
+			}
+		})
 	}
 }

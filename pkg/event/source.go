@@ -1,6 +1,10 @@
 package event
 
-import "github.com/taichu-lang/raven-agents/generative/underlying"
+import (
+	"log/slog"
+
+	"github.com/taichu-lang/raven-agents/generative/underlying"
+)
 
 type SourceType string
 
@@ -63,6 +67,11 @@ type TurnStartPayload struct {
 	TurnSeq        int64                 `json:"turn_seq"`
 	Model          string                `json:"model"`
 	Messages       []*underlying.Message `json:"messages"`
+}
+
+// LogValue logs the payload with the bulky payloads of the messages replaced by tags.
+func (p *TurnStartPayload) LogValue() slog.Value {
+	return underlying.LogValue(p)
 }
 
 type HumanApprovalScope string

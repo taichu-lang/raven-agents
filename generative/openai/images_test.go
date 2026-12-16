@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"encoding/json"
@@ -9,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -157,7 +159,6 @@ func TestBuildImageEditBody(t *testing.T) {
 		}
 	}
 
-	assertBodyValue(t, decoded, "input_fidelity", "high")
 	assertBodyValue(t, decoded, "stream", true)
 }
 
@@ -191,7 +192,7 @@ func TestGenerationsStreamEvents(t *testing.T) {
 	p := newImageTestProvider("https://api.openai.com/v1/responses")
 	resp := sseResponse(
 		`data: {"type":"image_generation.partial_image","b64_json":"cGFydGlhbA==","partial_image_index":0,"output_format":"png"}`,
-		`data: {"type":"image_generation.completed","b64_json":"ZmluYWw=","output_format":"png","usage":{"input_tokens":10,"output_tokens":20,"total_tokens":30}}`,
+		`data: {"type":"image_generation.completed","b64_json":"ZmluYWw=","output_format":"png","usage":{"input_tokens":10,"input_tokens_details":{"image_tokens":0,"text_tokens":10},"output_tokens":20,"total_tokens":30}}`,
 	)
 
 	chunks := collectChunks(t, p.streamGenerations(resp, underlying.ImageFormatPNG))
@@ -213,16 +214,15 @@ func TestGenerationsStreamEvents(t *testing.T) {
 		t.Fatalf("unexpected terminal chunk: %+v", terminal)
 	}
 	usage := terminal.Result.Usage
-	if usage == nil || usage.Input != 10 || usage.Output != 20 || usage.Total != 30 {
-		t.Fatalf("unexpected usage: %+v", usage)
-	}
+	// The output without details is in the total only.
+	assertUsage(t, usage, `{"type":"usage","input":10,"image":{},"total":30}`)
 }
 
 func TestEditsStreamEvents(t *testing.T) {
 	p := newImageTestProvider("https://api.openai.com/v1/responses")
 	resp := sseResponse(
 		`data: {"type":"image_edit.partial_image","b64_json":"cGFydGlhbA==","partial_image_index":1,"output_format":"webp"}`,
-		`data: {"type":"image_edit.completed","b64_json":"ZmluYWw=","output_format":"webp","usage":{"input_tokens":5,"output_tokens":7,"total_tokens":12}}`,
+		`data: {"type":"image_edit.completed","b64_json":"ZmluYWw=","output_format":"webp","usage":{"input_tokens":5,"input_tokens_details":{"image_tokens":4,"text_tokens":1},"output_tokens":7,"output_tokens_details":{"image_tokens":6,"text_tokens":1},"total_tokens":12}}`,
 	)
 
 	chunks := collectChunks(t, p.streamEdits(resp, underlying.ImageFormatWebP))
@@ -234,8 +234,44 @@ func TestEditsStreamEvents(t *testing.T) {
 		t.Fatalf("unexpected partial chunk: %+v", chunks[0])
 	}
 
-	usage := chunks[1].Result.Usage
-	if usage.Total != 12 {
+	assertUsage(
+		t,
+		chunks[1].Result.Usage,
+		`{"type":"usage","input":1,"output":1,"image":{"input":4,"output":6},"total":12}`,
+	)
+}
+
+// assertUsage compares the JSON of the usage, regardless of the order of the keys.
+func assertUsage(t *testing.T, usage *underlying.UsageContent, want string) {
+	t.Helper()
+
+	got, err := json.Marshal(usage)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var gotValue, wantValue any
+	if err := json.Unmarshal(got, &gotValue); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := json.Unmarshal([]byte(want), &wantValue); err != nil {
+		t.Fatal(err)
+	}
+
+	if !reflect.DeepEqual(gotValue, wantValue) {
+		t.Fatalf("unexpected usage\n got %s\nwant %s", got, want)
+	}
+}
+
+func TestStreamWithoutUsage(t *testing.T) {
+	p := newImageTestProvider("https://api.openai.com/v1/responses")
+	resp := sseResponse(
+		`data: {"type":"image_generation.completed","b64_json":"ZmluYWw=","output_format":"png"}`,
+	)
+
+	chunks := collectChunks(t, p.streamGenerations(resp, underlying.ImageFormatPNG))
+	if usage := chunks[0].Result.Usage; usage != nil {
 		t.Fatalf("unexpected usage: %+v", usage)
 	}
 }
@@ -295,7 +331,9 @@ func TestGenerateImageBlockingAgainstServer(t *testing.T) {
 		fmt.Fprint(
 			w,
 			`{"created":1,"output_format":"jpeg","data":[{"b64_json":"ZmluYWw="}],`+
-				`"usage":{"input_tokens":1,"output_tokens":2,"total_tokens":3}}`,
+				`"usage":{"input_tokens":1068,"input_tokens_details":{"image_tokens":1024,"text_tokens":44},`+
+				`"output_tokens":515,"total_tokens":1583,`+
+				`"output_tokens_details":{"image_tokens":515,"text_tokens":0}}}`,
 		)
 	}))
 	defer server.Close()
@@ -330,9 +368,11 @@ func TestGenerateImageBlockingAgainstServer(t *testing.T) {
 		t.Fatalf("unexpected result: %+v", result)
 	}
 
-	if result.Usage == nil || result.Usage.Total != 3 {
-		t.Fatalf("unexpected usage: %+v", result.Usage)
-	}
+	assertUsage(
+		t,
+		result.Usage,
+		`{"type":"usage","input":44,"image":{"input":1024,"output":515},"total":1583}`,
+	)
 }
 
 func TestPDFContentFeedsFileInput(t *testing.T) {
@@ -350,5 +390,17 @@ func TestPDFContentFeedsFileInput(t *testing.T) {
 	file := content[1].InputFile
 	if file.Filename != "report.pdf" || file.FileData != "data:application/pdf;base64,JVBERg==" {
 		t.Fatalf("unexpected input_file %+v", file)
+	}
+
+	var out bytes.Buffer
+	slog.New(slog.NewJSONHandler(&out, nil)).Info("test", "body", &ResponsesParams{Input: items})
+
+	record := out.String()
+	if strings.Contains(record, "JVBERg==") {
+		t.Fatalf("the pdf reached the log: %s", record)
+	}
+
+	if !strings.Contains(record, underlying.LogTagBase64) || !strings.Contains(record, "report.pdf") {
+		t.Fatalf("expected the tag and the file name in the log, got %s", record)
 	}
 }

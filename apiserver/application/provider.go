@@ -34,7 +34,7 @@ func (r *DefaultProviderRouter) Pick(_ context.Context, model string) *underlyin
 	}
 
 	for _, p := range r.cfg.Providers {
-		if p.Name == catalog.Lab {
+		if underlying.Lab(p.Name) == catalog.Lab {
 			return &underlying.ProviderOptions{
 				ApiKey:       p.ApiKey,
 				ChatURL:      p.ChatURL,

@@ -85,19 +85,18 @@ func usageChunk(usage *anthropic.Usage) *underlying.ResponseChunk {
 		return nil
 	}
 
-	// Unlike other providers, input_tokens of the messages api excludes cached tokens; add them back so Input
-	// follows the convention of UsageContent.
-	input := usage.InputTokens + usage.CacheReadInputTokens + usage.CacheCreationInputTokens
+	// Unlike the other providers, input_tokens of the messages api already excludes the cached tokens.
+	prompt := usage.InputTokens + usage.CacheReadInputTokens + usage.CacheCreationInputTokens
 
 	return &underlying.ResponseChunk{
 		Role: underlying.RoleAssistant,
 		Contents: underlying.MessageContents{&underlying.UsageContent{
-			Input:      input,
+			Input:      usage.InputTokens,
 			Output:     usage.OutputTokens,
-			Total:      input + usage.OutputTokens,
 			CacheRead:  usage.CacheReadInputTokens,
 			CacheWrite: usage.CacheCreationInputTokens,
 			Reasoning:  usage.OutputTokensDetails.ThinkingTokens,
+			Total:      prompt + usage.OutputTokens,
 		}},
 		Type: underlying.ResponseChunkTypeUsage,
 	}

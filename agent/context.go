@@ -145,7 +145,8 @@ func (c *ContextManager) CompactIfNeed(
 }
 
 func (c *ContextManager) OnUsage(usage *underlying.UsageContent) {
-	c.contextWindowUsed = uint64(usage.Input)
+	// The cached tokens take up the window like the rest of the prompt.
+	c.contextWindowUsed = uint64(usage.Input + usage.CacheRead + usage.CacheWrite)
 	c.contextCursor = len(c.Messages)
 }
 

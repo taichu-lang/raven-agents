@@ -255,7 +255,11 @@ var logMarshalers = jsonv2.JoinMarshalers(
 			redacted.InputImage = &InputImage{ImageURL: underlying.RedactDataURL(content.ImageURL)}
 		}
 		if content.InputFile != nil {
-			redacted.InputFile = &InputFile{FileURL: underlying.RedactDataURL(content.FileURL)}
+			redacted.InputFile = &InputFile{
+				FileURL:  underlying.RedactDataURL(content.FileURL),
+				FileData: underlying.RedactDataURL(content.FileData),
+				Filename: content.Filename,
+			}
 		}
 		return jsonv2.MarshalEncode(enc, redacted)
 	}),

@@ -72,7 +72,8 @@ type ImageSource struct {
 协议形态相同，messages api 形态）。
 
 - `POST /v1/images/generations`：JSON body；恒返回 `b64_json`（`response_format` 被忽略）；
-  响应 `ImagesResponse{Data []Image, Usage{input/output/total_tokens}}`。
+  响应 `ImagesResponse{Data []Image, Usage}`，`Usage` 含 input/output/total_tokens 及 text/image 明细
+  （见「Usage」一节）。
 - `POST /v1/images/edits`：JSON body（`images` 为对象数组，每项 `{"image_url": data URL}`；
   multipart 时字段名为 `image[]`，本实现走 JSON——均经真实 API 探测证实）；多图编辑
   ≤16 张、总计 ≤50MB；编辑默认 size 1024x1024。
@@ -97,17 +98,53 @@ type ImageSource struct {
 |---|---|---|---|---|---|
 | Prompt | prompt | text part | prompt | input.prompt | prompt |
 | NegativePrompt | 报错（走 Extra） | negativePrompt | — | negative_prompt | negative_prompt |
-| Images | edits images[{image_url}] | inlineData parts（统一入口） | image[] | base image | init image |
-| Mask | mask data URL | Imagen mask | — | mask | mask（inpaint） |
-| Size | size（任意 WxH） | imageSize 换算 | size 自由/"2K" | size 枚举 | — |
-| AspectRatio | 映射标准尺寸 | aspectRatio | 由 size 推导 | 由 size 推导 | aspect_ratio |
-| Count | n | sampleCount | n/sequential | n | 单次 1（循环） |
-| Format | output_format | mimeType | response_format↔URI | — | output_format |
-| Quality/Background/Compression | 同名 | 报错 | 报错 | 报错 | 报错 |
+| Images | edits images[{image_url}] | `input` 的 image 块，base64 或 URL，最多 14 张 | image[] | base image | init image |
+| Mask | mask data URL | 黑白 PNG + `annotations`（仅 gemini-nano-banana-3，v1beta） | — | mask | mask（inpaint） |
+| Size | size（任意 WxH） | `image_size`：512/1K/2K/4K/8K，不支持 WxH | size 自由/"2K" | size 枚举 | — |
+| AspectRatio | 映射标准尺寸 | `aspect_ratio` | 由 size 推导 | 由 size 推导 | aspect_ratio |
+| Count | n | 仅 1，大于 1 报错 | n/sequential | n | 单次 1（循环） |
+| Format | output_format | `mime_type`：png/jpeg | response_format↔URI | — | output_format |
+| Quality/Background/Compression | 同名 | Background 同名，Quality 报错 | 报错 | 报错 | 报错 |
 | Watermark/Seed | 报错（走 Extra） | addWatermark/seed | watermark/seed | watermark/seed | seed |
-| Moderation/InputFidelity | 同名 | 宽松映射 | 报错 | 报错 | 宽松映射 |
+| Moderation/InputFidelity | 同名 | 报错（auto 除外） | 报错 | 报错 | 宽松映射 |
 | PartialImages | partial_images(0-3) | 不支持则只发终止块 | 同左 | 同左 | 同左 |
 | Extra | 合并 body | generationConfig | body | parameters | form |
+
+Gemini 适配在 `generative/gemini/images.go`，走 Interactions API（与文本相同），生成和编辑共用一个 endpoint：
+取 `ImageGenURL`，为空时取 `ChatURL`，不使用 `ImageEditURL`。`ImageRequest.Mask` 以全透明像素表示可编辑区域，
+发送前转换为 Gemini 要求的黑白图（白色可编辑）。思考过程中的草图不作为结果返回。
+
+## Usage
+
+text 和 image token 的单价不同，`UsageContent` 分开记录。每个模态都遵循 [architecture.md](architecture.md) 的
+「Usage 计数原则」，即 input / output / cache_read / cache_write 互不重叠：
+
+- 顶层字段（嵌入的 `ModalityUsage`）是 text 用量，以及上游未按模态拆分的用量（如对话模型读取的图片）。
+- `Image *ModalityUsage` 是 image 用量，**不包含**在顶层字段中；上游未拆分时为 nil。
+- `Total` 是所有模态的总和。
+
+| 字段 | OpenAI | Gemini |
+|---|---|---|
+| `Image.Input` | `input_tokens_details.image_tokens` | `input_tokens_by_modality` 的 image − `Image.CacheRead` |
+| `Image.Output` | `output_tokens_details.image_tokens` | `output_tokens_by_modality` 的 image |
+| `Image.CacheRead` | — | `cached_tokens_by_modality` 的 image |
+| `Input` | `input_tokens_details.text_tokens` | `input_tokens_by_modality` 的 text − `CacheRead` |
+| `CacheRead` | — | `cached_tokens_by_modality` 的 text |
+| `Output` | `output_tokens_details.text_tokens` | `output_tokens_by_modality` 的 text + `total_thought_tokens` |
+| `Reasoning` | — | `total_thought_tokens` |
+| `Total` | `total_tokens` | `total_tokens` |
+
+示例：
+
+```json
+{"type":"usage","input":44,"image":{"input":1024,"output":515},"total":1583}
+{"type":"usage","input":45,"output":2049,"reasoning":2049,"image":{"output":1120},"total":3214}
+```
+
+两家都只读取上游的明细，不做兜底：缺失的明细和其他模态（如 document）只计入 `Total`。各项之和与 `Total` 不一致时打
+warn 日志；Gemini 还会检查缓存明细与 `total_cached_tokens` 是否一致。
+
+`total_tokens` 为 0 时 usage 为 nil。OpenAI SDK 的流式事件类型没有 `output_tokens_details`，因此从原始 JSON 解码。
 
 ## 边界
 

@@ -40,9 +40,11 @@ type ProviderOptions struct {
 	Instructions string   `yaml:"instructions,omitzero" json:"instructions,omitzero"`
 	Catalog      *Catalog `yaml:"catalog"               json:"catalog"`
 
-	// ChatURL is used for text generation, ex: https://api.openai.com/v1/responses
+	// ChatURL is the full endpoint used for text generation, ex: https://api.openai.com/v1/responses, or
+	// https://generativelanguage.googleapis.com/v1beta/interactions for the models of Google.
 	ChatURL string `yaml:"chat_url,omitzero"       json:"chat_url,omitzero"`
-	// ImageGenURL is used for image generation, ex: https://api.openai.com/v1/images/generations
+	// ImageGenURL is used for image generation, ex: https://api.openai.com/v1/images/generations. The models of
+	// Google generate and edit images at this one endpoint, which defaults to ChatURL.
 	ImageGenURL string `yaml:"image_gen_url,omitzero"  json:"image_gen_url,omitzero"`
 	// ImageEditURL is used for image editing, ex: https://api.openai.com/v1/images/edits
 	ImageEditURL string `yaml:"image_edit_url,omitzero" json:"image_edit_url,omitzero"`

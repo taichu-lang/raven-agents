@@ -1,7 +1,10 @@
 package underlying
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
+	"log/slog"
 	"strings"
 	"testing"
 )
@@ -14,13 +17,18 @@ func TestImageSourceValidate(t *testing.T) {
 	}{
 		{name: "bytes", source: NewMediaContentFromData(MediaTypeImagePNG, []byte("png"))},
 		{name: "uri", source: NewMediaContentFromURI(MediaTypeImageJPG, "https://example.com/a.jpg")},
-		{name: "data uri", source: NewMediaContentFromURI(MediaTypeImagePNG, "data:image/png;base64,AAAA")},
+		{name: "media reference", source: NewMediaReference("med_1", MediaTypeImagePNG, "")},
+		{
+			name:    "data uri",
+			source:  NewMediaContentFromURI(MediaTypeImagePNG, "data:image/png;base64,AAAA"),
+			wantErr: "must be an http(s) url",
+		},
 		{
 			name: "both set",
 			source: &MediaContent{
 				MediaType: MediaTypeImagePNG,
 				Data:      []byte("x"),
-				URI:       "data:image/png;base64,AAAA",
+				URI:       "https://example.com/a.png",
 			},
 			wantErr: "mutually exclusive",
 		},
@@ -54,10 +62,10 @@ func TestImageSourceDataURL(t *testing.T) {
 		t.Fatalf("unexpected data url: %s", encoded)
 	}
 
-	passthrough := "data:image/jpeg;base64,QUJD"
-	dataURL := NewMediaContentFromURI(MediaTypeImageJPG, passthrough).ImageURI()
-	if dataURL != passthrough {
-		t.Fatalf("data url not passed through: %s", dataURL)
+	passthrough := "https://example.com/a.jpg"
+	uri := NewMediaContentFromURI(MediaTypeImageJPG, passthrough).ImageURI()
+	if uri != passthrough {
+		t.Fatalf("uri not passed through: %s", uri)
 	}
 }
 
@@ -165,6 +173,65 @@ func TestImageResultContents(t *testing.T) {
 	empty := (&ImageResult{}).Contents()
 	if empty == nil || len(empty) != 0 {
 		t.Fatalf("expected non-nil empty contents, got %#v", empty)
+	}
+}
+
+// Every type holding media must hide the bytes when it is the value handed to the logger.
+func TestLogValueHidesMediaBytes(t *testing.T) {
+	data := []byte("raw image bytes")
+	media := NewMediaContentFromData(MediaTypeImagePNG, data).WithName("cat.png")
+	toolResult := NewToolResultContent("call_1", "image_generation", "done", false)
+	toolResult.Media = []*MediaContent{media}
+	message := NewMessage(RoleTool, MessageContents{toolResult, media})
+
+	tests := []struct {
+		name  string
+		value any
+	}{
+		{name: "media", value: media},
+		{name: "tool result", value: toolResult},
+		{name: "contents", value: message.Contents},
+		{name: "message", value: message},
+		{name: "response chunk", value: &ResponseChunk{Message: *message}},
+		{name: "image request", value: &ImageRequest{Prompt: "a cat", Images: []*MediaContent{media}}},
+		{name: "image request mask", value: &ImageRequest{Prompt: "a cat", Mask: media}},
+		{name: "image result", value: &ImageResult{Images: []*MediaContent{media}}},
+		{name: "partial image chunk", value: &ImageChunk{PartialImage: media}},
+		{name: "final image chunk", value: &ImageChunk{Result: &ImageResult{Images: []*MediaContent{media}}}},
+		{name: "wrapped messages", value: LogValue([]*Message{message})},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var out bytes.Buffer
+			slog.New(slog.NewJSONHandler(&out, nil)).Info("test", "value", tt.value)
+
+			record := out.String()
+			if strings.Contains(record, base64.StdEncoding.EncodeToString(data)) {
+				t.Fatalf("the bytes reached the log: %s", record)
+			}
+
+			if !strings.Contains(record, LogTagImageBase64) || !strings.Contains(record, "cat.png") {
+				t.Fatalf("expected the tag and the other fields of the media, got %s", record)
+			}
+		})
+	}
+
+	if string(media.Data) != "raw image bytes" {
+		t.Fatalf("logging changed the media: %q", media.Data)
+	}
+}
+
+func TestLogValueHidesEncryptedReasoning(t *testing.T) {
+	reasoning := NewReasoningContent("rs_1", "thinking")
+	reasoning.EncryptedContent = "c2VjcmV0"
+
+	var out bytes.Buffer
+	slog.New(slog.NewJSONHandler(&out, nil)).Info("test", "value", reasoning)
+
+	record := out.String()
+	if strings.Contains(record, "c2VjcmV0") || !strings.Contains(record, LogTagEncryptedThinking) {
+		t.Fatalf("unexpected record: %s", record)
 	}
 }
 

@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"time"
@@ -125,16 +126,48 @@ func (p *Provider) GenImage(
 		return nil, errors.New("image generation response contains no image")
 	}
 
-	if response.Usage.TotalTokens > 0 {
-		// TODO(Leo): split to text usage and image usage.
-		result.Usage = &underlying.UsageContent{
-			Input:  response.Usage.InputTokens,
-			Output: response.Usage.OutputTokens,
-			Total:  response.Usage.TotalTokens,
-		}
+	result.Usage = imageUsageFrom(response.Usage)
+	return result, nil
+}
+
+// imageUsageFrom splits the usage into text and image, nil when none is reported. Only the details are read:
+// tokens they leave out are in Total only.
+func imageUsageFrom(usage openai.ImagesResponseUsage) *underlying.UsageContent {
+	if usage.TotalTokens == 0 {
+		return nil
 	}
 
-	return result, nil
+	slog.Debug("openai usage of image generation", "usage", usage)
+
+	input, output := usage.InputTokensDetails, usage.OutputTokensDetails
+	result := &underlying.UsageContent{
+		Input:  input.TextTokens,
+		Output: output.TextTokens,
+		Image:  &underlying.ModalityUsage{Input: input.ImageTokens, Output: output.ImageTokens},
+		Total:  usage.TotalTokens,
+	}
+
+	split := result.Input + result.Output + result.Image.Input + result.Image.Output
+	if split != result.Total {
+		slog.Warn("openai: the image usage is not fully split by modality", "split", split, "usage", usage)
+	}
+
+	return result
+}
+
+// streamImageUsageFrom converts the usage of a completed event from its raw JSON: the event types of the SDK
+// lack the output details that the blocking response has.
+func streamImageUsageFrom(raw string) (*underlying.UsageContent, error) {
+	if raw == "" {
+		return nil, nil
+	}
+
+	var usage openai.ImagesResponseUsage
+	if err := json.Unmarshal([]byte(raw), &usage); err != nil {
+		return nil, fmt.Errorf("decode image usage: %w", err)
+	}
+
+	return imageUsageFrom(usage), nil
 }
 
 // sendImageRequest validates the request, posts it to the generations or edits endpoint, and returns the
@@ -183,7 +216,7 @@ func (p *Provider) sendImageRequest(
 		"model",
 		p.options.Catalog.ID,
 		"body",
-		string(body),
+		req,
 	)
 
 	resp, err := p.client.Do(request)
@@ -306,10 +339,10 @@ func (p *Provider) streamGenerations(
 				}
 
 				result.Images = append(result.Images, image)
-				result.Usage = &underlying.UsageContent{
-					Input:  variant.Usage.InputTokens,
-					Output: variant.Usage.OutputTokens,
-					Total:  variant.Usage.TotalTokens,
+				result.Usage, err = streamImageUsageFrom(variant.Usage.RawJSON())
+				if err != nil {
+					yield(nil, err)
+					return
 				}
 			}
 		}
@@ -364,10 +397,10 @@ func (p *Provider) streamEdits(
 				}
 
 				result.Images = append(result.Images, image)
-				result.Usage = &underlying.UsageContent{
-					Input:  variant.Usage.InputTokens,
-					Output: variant.Usage.OutputTokens,
-					Total:  variant.Usage.TotalTokens,
+				result.Usage, err = streamImageUsageFrom(variant.Usage.RawJSON())
+				if err != nil {
+					yield(nil, err)
+					return
 				}
 			}
 		}

@@ -3,6 +3,7 @@ package underlying
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 )
 
@@ -99,6 +100,11 @@ type ImageRequest struct {
 	PartialImages int
 }
 
+// LogValue logs the request with the bytes of the source images and the mask replaced by tags.
+func (r *ImageRequest) LogValue() slog.Value {
+	return LogValue(r)
+}
+
 // Validate checks the request invariants that hold for every provider; adapters
 // apply their own provider-specific rules on top.
 func (r *ImageRequest) Validate() error {
@@ -151,6 +157,11 @@ type ImageResult struct {
 	Usage *UsageContent
 }
 
+// LogValue logs the result with the bytes of the images replaced by tags.
+func (r *ImageResult) LogValue() slog.Value {
+	return LogValue(r)
+}
+
 // Contents renders the result as message content blocks, one media block per image, so it can be appended
 // to conversation history and sent back to chat models as vision input. Feed the blocks back inside a user
 // message: providers (ex: OpenAI) reject images in assistant messages. Callers add their own context text to
@@ -180,4 +191,9 @@ type ImageChunk struct {
 
 	// Result carries the final images and usage. It is set only on the terminal chunk of the stream.
 	Result *ImageResult
+}
+
+// LogValue logs the chunk with the bytes of the images replaced by tags.
+func (c *ImageChunk) LogValue() slog.Value {
+	return LogValue(c)
 }

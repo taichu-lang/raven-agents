@@ -34,7 +34,8 @@ projected = State.LastInputTokens + estimateTokens(State.Messages[State.lastUsag
 触发: projected >= threshold
 ```
 
-- `LastInputTokens`：上一次 LLM 调用的 `UsageContent.Input`（provider 真实值，usage chunk 先于
+- `LastInputTokens`：上一次 LLM 调用的完整 prompt 大小，即 `UsageContent` 的
+  `Input + CacheRead + CacheWrite`（provider 真实值，usage chunk 先于
   final chunk 是既有契约）；`lastUsageAt` 是记录时刻的消息数，之后新增的 assistant 消息与
   tool result 由增量估算覆盖。
 - `estimateTokens`：`Σ(len(text)+len(arguments)+len(result)+len(encrypted)) / 4`。粗糙但只用于

@@ -158,12 +158,15 @@ func toUsageContent(usage responses.ResponseUsage) *underlying.UsageContent {
 		return nil
 	}
 
+	// The api counts the cached tokens in the input, while they are priced apart.
+	cacheRead, cacheWrite := usage.InputTokensDetails.CachedTokens, usage.InputTokensDetails.CacheWriteTokens
+
 	return &underlying.UsageContent{
-		Input:      usage.InputTokens,
+		Input:      max(usage.InputTokens-cacheRead-cacheWrite, 0),
 		Output:     usage.OutputTokens,
-		Total:      usage.TotalTokens,
-		CacheRead:  usage.InputTokensDetails.CachedTokens,
-		CacheWrite: usage.InputTokensDetails.CacheWriteTokens,
+		CacheRead:  cacheRead,
+		CacheWrite: cacheWrite,
 		Reasoning:  usage.OutputTokensDetails.ReasoningTokens,
+		Total:      usage.TotalTokens,
 	}
 }

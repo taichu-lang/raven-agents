@@ -146,11 +146,6 @@ func imageBlockFromMedia(c *underlying.MediaContent) anthropic.ContentBlockParam
 		return anthropic.NewImageBlockBase64(string(c.MediaType), encoded)
 	}
 
-	// A data url carries the payload inline, which the api only accepts as a base64 source.
-	if header, data, found := strings.Cut(c.URI, ","); found && strings.HasPrefix(header, "data:") {
-		return anthropic.NewImageBlockBase64(string(c.MediaType), data)
-	}
-
 	return anthropic.NewImageBlock(anthropic.URLImageSourceParam{URL: c.URI})
 }
 

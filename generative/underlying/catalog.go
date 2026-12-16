@@ -12,6 +12,23 @@ const (
 	ModelKindImage ModelKind = "image"
 )
 
+// Lab is the publisher of a model. It decides the model api a provider speaks by default, see
+// generative.NewProvider.
+type Lab string
+
+const (
+	LabOpenAI    Lab = "openai"
+	LabAnthropic Lab = "anthropic"
+	LabGoogle    Lab = "google"
+	LabDeepSeek  Lab = "deepseek"
+	LabZai       Lab = "z-ai"
+	LabMoonshot  Lab = "moonshotai"
+	LabMiniMax   Lab = "minimax"
+	LabXiaomi    Lab = "xiaomi"
+	LabQwen      Lab = "qwen"
+	LabTencent   Lab = "tencent"
+)
+
 type ReasoningOption struct {
 	Type   string   `json:"type"   yaml:"type"`
 	Values []string `json:"values" yaml:"values"`
@@ -40,7 +57,7 @@ type Catalog struct {
 	Modalities       Modalities        `json:"modalities"                 yaml:"modalities"`
 	Limit            Limit             `json:"limit"                      yaml:"limit"`
 	Protocols        []Protocol        `json:"protocols"                  yaml:"protocols"`
-	Lab              string            `json:"lab,omitempty"              yaml:"lab,omitempty"`
+	Lab              Lab               `json:"lab,omitempty"              yaml:"lab,omitempty"`
 
 	// Whether the model supports stream generation.
 	Streaming bool `json:"streaming,omitzero" yaml:"streaming,omitempty"`
