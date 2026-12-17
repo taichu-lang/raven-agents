@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"regexp"
+	"strings"
 	"time"
 
 	"github.com/openai/openai-go/v3"
@@ -25,6 +26,7 @@ type imageBaseRequest struct {
 	N             int    `json:"n,omitzero"`
 	Size          string `json:"size,omitzero"`
 	Quality       string `json:"quality,omitzero"`
+	Complexity    string `json:"complexity,omitzero"`
 	Background    string `json:"background,omitzero"`
 	OutputFormat  string `json:"output_format,omitzero"`
 	Moderation    string `json:"moderation,omitzero"`
@@ -178,7 +180,7 @@ func (p *Provider) sendImageRequest(
 	req *underlying.ImageRequest,
 	stream bool,
 ) (*http.Response, bool, error) {
-	size, err := resolveImageRequest(req)
+	size, err := resolveImageRequest(req, p.options.Catalog.ID)
 	if err != nil {
 		return nil, false, err
 	}
@@ -259,6 +261,7 @@ func (p *Provider) buildImageRequestBody(
 		N:             req.Count,
 		Size:          size,
 		Quality:       string(req.Quality),
+		Complexity:    imageComplexity(p.options.Catalog.ID, req.Quality),
 		Background:    string(req.Background),
 		OutputFormat:  string(req.Format),
 		Moderation:    req.Moderation,
@@ -454,9 +457,64 @@ func mediaTypeFromFormat(format string) underlying.MediaType {
 
 var imageSizePattern = regexp.MustCompile(`^\d+x\d+$`)
 
+// standardImageSizes are the sizes by aspect ratio that every gpt-image model supports.
+var standardImageSizes = map[string]string{
+	"1:1": underlying.ImageSizeSquare,
+	"3:2": underlying.ImageSizeLandscape,
+	"2:3": underlying.ImageSizePortrait,
+}
+
+// smallImageSizes are the 1K sizes by aspect ratio. The edges of a custom size must be multiples of 16, and it
+// must have at least 655,360 pixels.
+var smallImageSizes = map[string]string{
+	"1:1":  underlying.ImageSizeSquare,
+	"3:2":  underlying.ImageSizeLandscape,
+	"2:3":  underlying.ImageSizePortrait,
+	"4:3":  "1152x864",
+	"3:4":  "864x1152",
+	"16:9": "1280x720",
+	"9:16": "720x1280",
+}
+
+// largeImageSizes are the 2K sizes by aspect ratio. More pixels than 2560x1440 are experimental on some models.
+var largeImageSizes = map[string]string{
+	"1:1":  "1920x1920",
+	"3:2":  "2304x1536",
+	"2:3":  "1536x2304",
+	"4:3":  "2048x1536",
+	"3:4":  "1536x2048",
+	"16:9": "2560x1440",
+	"9:16": "1440x2560",
+}
+
+// imageSizesFor returns the sizes of a quality tier by aspect ratio. The models before gpt-image-2 only support
+// the standard sizes.
+func imageSizesFor(model string, quality underlying.ImageQuality) map[string]string {
+	if !strings.HasPrefix(model, "gpt-image-2") {
+		return standardImageSizes
+	}
+
+	if quality == underlying.ImageQualityMedium || quality == underlying.ImageQualityHigh {
+		return largeImageSizes
+	}
+
+	return smallImageSizes
+}
+
+// imageComplexity returns how much the model plans before rendering, empty for the models without the
+// parameter. It defaults to high whatever the quality, so the faster tiers must lower it.
+func imageComplexity(model string, quality underlying.ImageQuality) string {
+	if quality == underlying.ImageQualityAuto || !strings.HasPrefix(model, "gpt-image-2.6") {
+		return ""
+	}
+
+	return string(quality)
+}
+
 // resolveImageRequest applies the OpenAI-specific rules on top of the generic invariants and returns the size
-// to send. Aspect ratios are mapped onto the standard sizes because the images api reasons in pixels.
-func resolveImageRequest(req *underlying.ImageRequest) (string, error) {
+// to send. Aspect ratios are mapped onto the sizes of the quality tier because the images api reasons in
+// pixels. With neither a size nor an aspect ratio, the model picks the size.
+func resolveImageRequest(req *underlying.ImageRequest, model string) (string, error) {
 	if err := req.Validate(); err != nil {
 		return "", err
 	}
@@ -473,14 +531,9 @@ func resolveImageRequest(req *underlying.ImageRequest) (string, error) {
 			return "", fmt.Errorf("image request: size must be \"auto\" or \"WxH\", got %q", size)
 		}
 	default:
-		switch req.AspectRatio {
-		case "1:1":
-			size = underlying.ImageSizeSquare
-		case "3:2":
-			size = underlying.ImageSizeLandscape
-		case "2:3":
-			size = underlying.ImageSizePortrait
-		default:
+		var ok bool
+		size, ok = imageSizesFor(model, req.Quality)[req.AspectRatio]
+		if !ok {
 			return "", fmt.Errorf(
 				"image request: unsupported aspect ratio %q; set size explicitly",
 				req.AspectRatio,

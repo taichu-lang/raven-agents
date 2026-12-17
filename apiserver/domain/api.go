@@ -7,7 +7,10 @@ type ApiCode uint8
 const (
 	ApiCodeSuccess ApiCode = iota
 	ApiCodeInput   ApiCode = 1
-	ApiCodeSystem  ApiCode = 99
+	// ApiCodeResourceUnavailable means the request needs a resource the server does not serve or is not
+	// configured with, ex: a model without provider, or the media library.
+	ApiCodeResourceUnavailable ApiCode = 2
+	ApiCodeSystem              ApiCode = 99
 )
 
 type ApiResponse[T any] struct {

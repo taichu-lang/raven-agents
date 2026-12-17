@@ -14,8 +14,13 @@ type TextParams struct {
 
 // ImageParams are the params of an image turn.
 type ImageParams struct {
-	// AspectRatio is one of "1:1", "3:2" or "2:3"; empty lets the model pick.
+	// AspectRatio is one of "1:1", "3:2", "2:3", "4:3", "3:4", "16:9" or "9:16". Empty is "1:1" for a new
+	// image, and lets the model pick for an edit.
 	AspectRatio string `json:"aspect_ratio,omitzero"`
+
+	// Quality is one of "low" (the fastest, about 1K), "medium" or "high" (the slowest); empty uses the default
+	// of the model.
+	Quality underlying.ImageQuality `json:"quality,omitzero"`
 
 	// Primary is the media id of the image to edit. The mask applies to it, which is why it is kept apart from
 	// the request's attachments (the reference images of the edit).

@@ -82,22 +82,31 @@ func (s *ChatService) Media() *MediaService {
 // The caller must keep receiving until the channel is closed, or cancel ctx. Both unblock the agent: the bus
 // pushes back on a producer whose subscriber stopped reading, and only a cancelled ctx lets that producer give
 // up.
+//
+// The channel is only set with ApiCodeSuccess. Any other code refuses the request before the turn starts, and
+// the cause is logged here.
 func (s *ChatService) Chat(
 	ctx context.Context,
 	req *domain.ChatRequest,
-) (<-chan *event.Event, error) {
+) (<-chan *event.Event, domain.ApiCode) {
 	if req.Kind == underlying.ModelKindImage && s.media == nil {
-		return nil, errors.New("media store is required in image generation")
+		s.logger.Error("media store is required in image generation", "conversation", req.ConversationID)
+		return nil, domain.ApiCodeResourceUnavailable
+	}
+
+	// Checked before anything is stored, so a refused request leaves no empty conversation behind.
+	providerContext := s.prepareProviderContext(ctx, req)
+	if err := providerContext.validate(); err != nil {
+		s.logger.Error("model is not available", "err", err, "conversation", req.ConversationID)
+		return nil, domain.ApiCodeResourceUnavailable
 	}
 
 	userID, _ := middlewares.UserIDFromContext(ctx)
 	c, err := s.createConversationIfAbsent(ctx, req.ConversationID, userID)
 	if err != nil {
-		s.logger.Error("database error", "err", err)
-		return nil, err
+		s.logger.Error("database error", "err", err, "conversation", req.ConversationID)
+		return nil, domain.ApiCodeSystem
 	}
-
-	providerContext := s.prepareProviderContext(ctx, req)
 
 	bus := event.NewMemoryBus()
 	subscription := bus.Subscribe()
@@ -145,6 +154,19 @@ func (s *ChatService) Chat(
 		}
 
 		if err != nil {
+			// A cancelled turn is the user's choice, not a failure.
+			if !errors.Is(err, context.Canceled) {
+				s.logger.Error(
+					"failed to run the turn",
+					"kind",
+					req.Kind,
+					"err",
+					err,
+					"conversation",
+					req.ConversationID,
+				)
+			}
+
 			// Report the failure down the stream so that it keeps its place in the order of the events the
 			// consumer has already seen. ctx is detached because the failure is usually the cancellation
 			// itself, and the event would then be dropped by the bus.
@@ -163,7 +185,7 @@ func (s *ChatService) Chat(
 		}
 	}()
 
-	return subscription.Channel, nil
+	return subscription.Channel, domain.ApiCodeSuccess
 }
 
 // middlewares collects the LLM middlewares the plugins of the request contribute for the model.
@@ -310,6 +332,25 @@ func (p *ProviderContext) MainProvider() *underlying.ProviderOptions {
 	return p.imageProvider
 }
 
+// validate checks the models every turn needs: the main model, which runs it, and the text model, which writes
+// the title of the conversation even in an image turn.
+func (p *ProviderContext) validate() error {
+	main := p.MainProvider()
+	if main == nil {
+		return fmt.Errorf("no provider serves the %s model %q", p.kind, p.MainModel())
+	}
+
+	if p.textProvider == nil {
+		return fmt.Errorf("no provider serves the text model %q", p.textModel)
+	}
+
+	if kind := main.Catalog.Kind(); kind != p.kind {
+		return fmt.Errorf("%q is of kind %q, not %q", p.MainModel(), kind, p.kind)
+	}
+
+	return nil
+}
+
 func (s *ChatService) prepareProviderContext(
 	ctx context.Context,
 	req *domain.ChatRequest,
@@ -347,7 +388,12 @@ func (s *ChatService) prepareProviderContext(
 // as references.
 func (s *ChatService) handleImageTurn(ctx context.Context, a *agent.Agent, req *domain.ChatRequest) error {
 	userID, _ := middlewares.UserIDFromContext(ctx)
-	input := &agent.ImageInput{Prompt: req.Prompt, AspectRatio: req.ImageParams.AspectRatio}
+	input := &agent.ImageInput{
+		Prompt:      req.Prompt,
+		AspectRatio: req.ImageParams.AspectRatio,
+		Quality:     req.ImageParams.Quality,
+	}
+
 	if req.ImageParams.Primary != "" {
 		primary, err := s.media.Reference(ctx, userID, req.ImageParams.Primary)
 		if err != nil {

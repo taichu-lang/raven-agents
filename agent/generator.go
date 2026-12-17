@@ -195,8 +195,12 @@ type ImageInput struct {
 	// this request only, so it is not part of the conversation.
 	Mask *underlying.MediaContent
 
-	// AspectRatio is "1:1", "3:2" or "2:3"; empty lets the model decide.
+	// AspectRatio is "1:1", "3:2", "2:3", "4:3", "3:4", "16:9" or "9:16". Empty is "1:1" for a new image, while
+	// an edit lets the model decide, so that the source image is not reframed.
 	AspectRatio string
+
+	// Quality trades the quality of the image for the time it takes; empty uses the default of the model.
+	Quality underlying.ImageQuality
 }
 
 // newImageRunner builds the image model of the agent, nil for a text model.
@@ -221,11 +225,16 @@ func (a *Agent) RunImage(ctx context.Context, input *ImageInput) error {
 		Images:      input.Images,
 		Mask:        input.Mask,
 		AspectRatio: input.AspectRatio,
+		Quality:     input.Quality,
 	}
 
 	// A follow-up without images refines the latest generated image; the user message keeps what the user sent.
 	if len(request.Images) == 0 && request.Mask == nil {
 		request.Images = generative.LatestGeneratedImage(a.contextManager.Messages)
+	}
+
+	if request.AspectRatio == "" && len(request.Images) == 0 {
+		request.AspectRatio = ImageAspectRatioSquare
 	}
 
 	contents := underlying.MessageContents{underlying.NewTextContent(input.Prompt)}

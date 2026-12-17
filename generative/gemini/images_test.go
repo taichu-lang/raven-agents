@@ -69,6 +69,42 @@ func TestGenImage(t *testing.T) {
 	}`)
 }
 
+func TestImageQualityTiers(t *testing.T) {
+	levels := []underlying.ReasoningOption{{Type: "effort", Values: []string{"none", "minimal", "high"}}}
+	tests := map[string]struct {
+		req       *underlying.ImageRequest
+		reasoning []underlying.ReasoningOption
+		wantSize  any
+		wantLevel any
+	}{
+		"default":         {&underlying.ImageRequest{}, levels, nil, nil},
+		"auto":            {&underlying.ImageRequest{Quality: "auto"}, levels, nil, nil},
+		"low":             {&underlying.ImageRequest{Quality: "low"}, levels, "1K", "minimal"},
+		"medium":          {&underlying.ImageRequest{Quality: "medium"}, levels, "2K", nil},
+		"high":            {&underlying.ImageRequest{Quality: "high"}, levels, "2K", "high"},
+		"explicit size":   {&underlying.ImageRequest{Quality: "low", Size: "4K"}, levels, "4K", "minimal"},
+		"level not known": {&underlying.ImageRequest{Quality: "low"}, nil, "1K", nil},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			provider, requests := testServer(t, "application/json", imageResponse)
+			provider.options.Catalog.ReasoningOptions = test.reasoning
+			test.req.Prompt = "a cat"
+			if _, err := provider.GenImage(t.Context(), test.req); err != nil {
+				t.Fatal(err)
+			}
+
+			body := (*requests)[0]
+			format, _ := body["response_format"].(map[string]any)
+			config, _ := body["generation_config"].(map[string]any)
+			if format["image_size"] != test.wantSize || config["thinking_level"] != test.wantLevel {
+				t.Fatalf("unexpected body %v", body)
+			}
+		})
+	}
+}
+
 func TestImageUsage(t *testing.T) {
 	tests := map[string]struct {
 		usage string
@@ -199,7 +235,7 @@ func TestInvalidImageRequests(t *testing.T) {
 	for name, req := range map[string]*underlying.ImageRequest{
 		"no prompt":      {},
 		"count":          {Prompt: "p", Count: 2},
-		"quality":        {Prompt: "p", Quality: underlying.ImageQualityHigh},
+		"quality":        {Prompt: "p", Quality: "ultra"},
 		"moderation":     {Prompt: "p", Moderation: "low"},
 		"size":           {Prompt: "p", Size: underlying.ImageSizeSquare},
 		"lowercase size": {Prompt: "p", Size: "1k"},

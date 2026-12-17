@@ -62,7 +62,7 @@ func TestResolveImageRequest(t *testing.T) {
 		},
 		{
 			name:    "unsupported aspect ratio",
-			req:     &underlying.ImageRequest{Prompt: "a cat", AspectRatio: "16:9"},
+			req:     &underlying.ImageRequest{Prompt: "a cat", AspectRatio: "21:9"},
 			wantErr: "unsupported aspect ratio",
 		},
 		{
@@ -96,7 +96,7 @@ func TestResolveImageRequest(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			size, err := resolveImageRequest(tt.req)
+			size, err := resolveImageRequest(tt.req, "gpt-image-2")
 			if tt.wantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
 					t.Fatalf("expected error containing %q, got %v", tt.wantErr, err)
@@ -111,6 +111,80 @@ func TestResolveImageRequest(t *testing.T) {
 				t.Fatalf("expected size %q, got %q", tt.want, size)
 			}
 		})
+	}
+}
+
+func TestImageQualityTiers(t *testing.T) {
+	tests := []struct {
+		model          string
+		quality        underlying.ImageQuality
+		size           string
+		ratio          string
+		wantSize       any
+		wantQuality    any
+		wantComplexity any
+	}{
+		{"gpt-image-2.6-flare", "", "", "1:1", "1024x1024", nil, nil},
+		{"gpt-image-2.6-flare", "auto", "", "1:1", "1024x1024", "auto", nil},
+		{"gpt-image-2.6-flare", "low", "", "1:1", "1024x1024", "low", "low"},
+		{"gpt-image-2.6-flare", "medium", "", "3:2", "2304x1536", "medium", "medium"},
+		{"gpt-image-2.6-flare", "high", "", "2:3", "1536x2304", "high", "high"},
+		{"gpt-image-2.6-flare", "high", "", "", nil, "high", "high"},
+		{"gpt-image-2.6-flare", "low", "3840x2160", "", "3840x2160", "low", "low"},
+		{"gpt-image-2.5-flare", "high", "", "1:1", "1920x1920", "high", nil},
+		{"gpt-image-2.5-flare", "", "", "3:4", "864x1152", nil, nil},
+		{"gpt-image-2.5-flare", "low", "", "9:16", "720x1280", "low", nil},
+		{"gpt-image-2.5-flare", "high", "", "9:16", "1440x2560", "high", nil},
+		{"gpt-image-1.5", "high", "", "1:1", "1024x1024", "high", nil},
+	}
+
+	for _, tt := range tests {
+		t.Run(fmt.Sprintf("%s %s %s%s", tt.model, tt.quality, tt.size, tt.ratio), func(t *testing.T) {
+			p := newImageTestProvider("")
+			p.options.Catalog.ID = tt.model
+			req := &underlying.ImageRequest{
+				Prompt: "a cat", Quality: tt.quality, Size: tt.size, AspectRatio: tt.ratio,
+			}
+
+			size, err := resolveImageRequest(req, tt.model)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			body, _, err := p.buildImageRequestBody(req, size, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			decoded := map[string]any{}
+			if err := json.Unmarshal(body, &decoded); err != nil {
+				t.Fatal(err)
+			}
+
+			if decoded["size"] != tt.wantSize || decoded["quality"] != tt.wantQuality ||
+				decoded["complexity"] != tt.wantComplexity {
+				t.Fatalf("unexpected body %v", decoded)
+			}
+		})
+	}
+}
+
+// Every size must respect the limits of the images api, and be of its aspect ratio.
+func TestImageSizes(t *testing.T) {
+	for _, sizes := range []map[string]string{smallImageSizes, largeImageSizes} {
+		for ratio, size := range sizes {
+			var ratioWidth, ratioHeight, width, height int
+			if _, err := fmt.Sscanf(ratio+" "+size, "%d:%d %dx%d",
+				&ratioWidth, &ratioHeight, &width, &height); err != nil {
+				t.Fatal(err)
+			}
+
+			pixels := width * height
+			if width%16 != 0 || height%16 != 0 || width*ratioHeight != height*ratioWidth ||
+				pixels < 655_360 || pixels > 2560*1440 {
+				t.Errorf("invalid size %s for %s", size, ratio)
+			}
+		}
 	}
 }
 

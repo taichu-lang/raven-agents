@@ -38,7 +38,7 @@ type ImageRequest struct {
     Images         []*ImageSource    // empty = 文生图；非空 = 编辑/图生图
     Mask           *ImageSource      // OpenAI mask（须 Images 非空，PNG）
     Size           string            // "WxH" / "auto" / provider token（如 Seedream "2K"）
-    AspectRatio    string            // "1:1"/"3:2"/"2:3"；与 Size 互斥
+    AspectRatio    string            // "1:1"/"3:2"/"2:3"/"4:3"/"3:4"/"16:9"/"9:16"；与 Size 互斥
     Count          int               // 0 = provider 默认(1)
     Format         ImageFormat       // png / jpeg / webp
     Quality        ImageQuality      // auto / low / medium / high
@@ -59,6 +59,7 @@ type ImageSource struct {
 }
 ```
 
+- `Quality` 是跨 provider 的档位，同时决定分辨率和推理强度，见「Quality 档位」；`Size` 显式指定时覆盖档位的分辨率。
 - `Size` 保持自由格式：gpt-image-2 接受任意 WxH（16 的倍数、比例 1:3-3:1、最大 3840x2160），
   枚举无法覆盖各厂商差异。
 - adapter 对不支持的 typed 字段**报错并列出字段名**（不静默丢弃），如 OpenAI 拒绝
@@ -101,10 +102,11 @@ type ImageSource struct {
 | Images | edits images[{image_url}] | `input` 的 image 块，base64 或 URL，最多 14 张 | image[] | base image | init image |
 | Mask | mask data URL | 黑白 PNG + `annotations`（仅 gemini-nano-banana-3，v1beta） | — | mask | mask（inpaint） |
 | Size | size（任意 WxH） | `image_size`：512/1K/2K/4K/8K，不支持 WxH | size 自由/"2K" | size 枚举 | — |
-| AspectRatio | 映射标准尺寸 | `aspect_ratio` | 由 size 推导 | 由 size 推导 | aspect_ratio |
+| AspectRatio | 按 Quality 档位映射尺寸 | `aspect_ratio` | 由 size 推导 | 由 size 推导 | aspect_ratio |
 | Count | n | 仅 1，大于 1 报错 | n/sequential | n | 单次 1（循环） |
 | Format | output_format | `mime_type`：png/jpeg | response_format↔URI | — | output_format |
-| Quality/Background/Compression | 同名 | Background 同名，Quality 报错 | 报错 | 报错 | 报错 |
+| Quality | 见「Quality 档位」 | 见「Quality 档位」 | — | — | — |
+| Background/Compression | 同名 | Background 同名 | 报错 | 报错 | 报错 |
 | Watermark/Seed | 报错（走 Extra） | addWatermark/seed | watermark/seed | watermark/seed | seed |
 | Moderation/InputFidelity | 同名 | 报错（auto 除外） | 报错 | 报错 | 宽松映射 |
 | PartialImages | partial_images(0-3) | 不支持则只发终止块 | 同左 | 同左 | 同左 |
@@ -113,6 +115,30 @@ type ImageSource struct {
 Gemini 适配在 `generative/gemini/images.go`，走 Interactions API（与文本相同），生成和编辑共用一个 endpoint：
 取 `ImageGenURL`，为空时取 `ChatURL`，不使用 `ImageEditURL`。`ImageRequest.Mask` 以全透明像素表示可编辑区域，
 发送前转换为 Gemini 要求的黑白图（白色可编辑）。思考过程中的草图不作为结果返回。
+
+## Quality 档位
+
+`ImageQuality` 用一个参数权衡画质与耗时，各 adapter 映射为自己的参数。空值和 `auto` 使用模型默认值。
+
+| 档位 | 定位 | OpenAI `size` | OpenAI `quality` | OpenAI `complexity` | Gemini `image_size` | Gemini `thinking_level` |
+|---|---|---|---|---|---|---|
+| `low` | 最快，草稿 | 1K，见下表 | low | low | 1K | minimal |
+| `medium` | 均衡 | 2K，见下表 | medium | medium | 2K | 模型默认 |
+| `high` | 最慢，成品 | 同 `medium` | high | high | 2K | high |
+
+OpenAI 按宽高比映射的尺寸（竖版为宽高对调）；Gemini 直接使用 `aspect_ratio`：
+
+| 分辨率 | 1:1 | 3:2 / 2:3 | 4:3 / 3:4 | 16:9 / 9:16 |
+|---|---|---|---|---|
+| 1K（`low` 和默认） | 1024x1024 | 1536x1024 | 1152x864 | 1280x720 |
+| 2K（`medium` 和 `high`） | 1920x1920 | 2304x1536 | 2048x1536 | 2560x1440 |
+
+- `complexity` 仅 gpt-image-2.6 支持，且默认为 high，因此低档位需要显式调低。
+- gpt-image-2 之前的模型只支持 1:1、3:2 和 2:3 的 1K 尺寸，各档位相同，其他宽高比报错。
+- `thinking_level` 仅在 catalog 的 `reasoning_options` 包含该值时发送。
+- `high` 不使用 4K：耗时为分钟级，且图片过大，不适合回传给模型。需要时用 `Size` 指定。
+- 图片模式未指定 `AspectRatio` 时，新图默认 1:1；编辑图片时由模型决定，避免改变原图构图，此时 OpenAI 的档位只影响
+  `quality` 和 `complexity`。
 
 ## Usage
 

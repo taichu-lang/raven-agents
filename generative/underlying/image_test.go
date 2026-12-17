@@ -105,6 +105,11 @@ func TestImageRequestValidate(t *testing.T) {
 			wantErr: "mutually exclusive",
 		},
 		{
+			name:    "unknown quality",
+			req:     &ImageRequest{Prompt: "a cat", Quality: "ultra"},
+			wantErr: "quality must be",
+		},
+		{
 			name: "invalid source image",
 			req: &ImageRequest{
 				Prompt: "a cat",

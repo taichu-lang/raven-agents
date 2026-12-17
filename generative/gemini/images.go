@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"slices"
 
 	"github.com/taichu-lang/raven-agents/generative/underlying"
 	"google.golang.org/genai/interactions/models/interactions"
@@ -99,7 +100,7 @@ func (p *Provider) newImageInteraction(
 		return nil, err
 	}
 
-	return &interactions.CreateModelInteraction{
+	params := &interactions.CreateModelInteraction{
 		Model: interactions.Model(p.modelID()),
 		Input: new(interactions.NewInteractionsInput([]interactions.Step{
 			interactions.NewStep(interactions.UserInputStep{Content: parts}),
@@ -110,7 +111,56 @@ func (p *Provider) newImageInteraction(
 		)),
 		Stream: new(false),
 		Store:  new(false),
-	}, nil
+	}
+
+	if level := p.imageThinkingLevel(req.Quality); level != "" {
+		params.GenerationConfig = &interactions.GenerationConfig{ThinkingLevel: &level}
+	}
+
+	return params, nil
+}
+
+// imageThinkingLevel returns the effort of a quality tier, empty to keep the default of the model: it is the
+// moderate effort of the medium tier, and the only choice when the catalog does not list the level.
+func (p *Provider) imageThinkingLevel(quality underlying.ImageQuality) interactions.ThinkingLevel {
+	var level interactions.ThinkingLevel
+	switch quality {
+	case underlying.ImageQualityLow:
+		level = interactions.ThinkingLevelMinimal
+	case underlying.ImageQualityHigh:
+		level = interactions.ThinkingLevelHigh
+	default:
+		return ""
+	}
+
+	for _, option := range p.options.Catalog.ReasoningOptions {
+		if option.Type == "effort" && slices.Contains(option.Values, string(level)) {
+			return level
+		}
+	}
+
+	return ""
+}
+
+// imageSizeFrom returns the size to ask for, empty to let the model decide. An explicit size overrides the
+// resolution of the quality tier.
+func imageSizeFrom(req *underlying.ImageRequest) interactions.ImageResponseFormatImageSize {
+	if req.Size == underlying.ImageSizeAuto {
+		return ""
+	}
+
+	if req.Size != "" {
+		return interactions.ImageResponseFormatImageSize(req.Size)
+	}
+
+	switch req.Quality {
+	case underlying.ImageQualityLow:
+		return interactions.ImageResponseFormatImageSizeOneK
+	case underlying.ImageQualityMedium, underlying.ImageQualityHigh:
+		return interactions.ImageResponseFormatImageSizeTwoK
+	default:
+		return ""
+	}
 }
 
 // imageFormatFrom validates the request and converts its output options; the ones the api lacks are refused.
@@ -125,17 +175,12 @@ func imageFormatFrom(req *underlying.ImageRequest) (*interactions.ImageResponseF
 		return nil, fmt.Errorf("image request: gemini generates one image per request, got count %d", req.Count)
 	}
 
-	if req.Quality != "" && req.Quality != underlying.ImageQualityAuto {
-		return nil, fmt.Errorf("image request: gemini does not support quality %q", req.Quality)
-	}
-
 	if req.Moderation != "" && req.Moderation != "auto" {
 		return nil, fmt.Errorf("image request: gemini does not support moderation %q", req.Moderation)
 	}
 
 	format := &interactions.ImageResponseFormat{}
-	if req.Size != "" && req.Size != underlying.ImageSizeAuto {
-		size := interactions.ImageResponseFormatImageSize(req.Size)
+	if size := imageSizeFrom(req); size != "" {
 		if !size.IsExact() {
 			return nil, fmt.Errorf(
 				"image request: size must be \"auto\" or one of %v, got %q",

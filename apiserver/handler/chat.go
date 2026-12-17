@@ -1,13 +1,11 @@
 package handler
 
 import (
-	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"github.com/taichu-lang/raven-agents/agent"
 	"github.com/taichu-lang/raven-agents/apiserver/application"
 	"github.com/taichu-lang/raven-agents/apiserver/domain"
 	"github.com/taichu-lang/raven-agents/pkg/database"
@@ -45,14 +43,14 @@ func (h *ChatHandler) chat(c *gin.Context) {
 	h.logger.Debug("accept chat message", "conversation_id", id, "message", request)
 
 	ctx := c.Request.Context()
-	events, err := h.service.Chat(ctx, &request)
-	if err != nil {
-		status := http.StatusInternalServerError
-		if errors.Is(err, agent.ErrSkillNotFound) || errors.Is(err, application.ErrMediaUnavailable) {
-			status = http.StatusBadRequest
-		}
-
-		c.JSON(status, domain.ApiCodeSystem.WithError(err))
+	events, code := h.service.Chat(ctx, &request)
+	switch code {
+	case domain.ApiCodeSuccess:
+	case domain.ApiCodeResourceUnavailable:
+		c.JSON(http.StatusServiceUnavailable, code.Empty())
+		return
+	default:
+		c.JSON(http.StatusInternalServerError, code.Empty())
 		return
 	}
 

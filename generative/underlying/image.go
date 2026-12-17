@@ -30,16 +30,34 @@ func (f ImageFormat) MediaType() MediaType {
 	}
 }
 
-// ImageQuality is the rendering effort of image generation. The empty value means "provider default" (ex:
-// "auto") and is omitted from the wire request.
+// ImageQuality is the provider-neutral tier that trades the quality of an image for the time (and the tokens)
+// it takes. A tier stands for both a resolution and an effort; each adapter maps it onto the parameters of its
+// models, and leaves out the ones a model lacks. The empty value and "auto" mean "provider default".
 type ImageQuality string
 
 const (
-	ImageQualityAuto   ImageQuality = "auto"
-	ImageQualityLow    ImageQuality = "low"
+	ImageQualityAuto ImageQuality = "auto"
+
+	// ImageQualityLow is the fastest tier, for drafts: about 1K (ex: 1024x1024) with the least effort.
+	ImageQualityLow ImageQuality = "low"
+
+	// ImageQualityMedium balances quality and time: about 2K with a moderate effort.
 	ImageQualityMedium ImageQuality = "medium"
-	ImageQualityHigh   ImageQuality = "high"
+
+	// ImageQualityHigh is the slowest tier, for final images: about 2K with a high effort. It stops short of
+	// 4K, which takes minutes and is too heavy to send back to the models; ask for it with ImageRequest.Size.
+	ImageQualityHigh ImageQuality = "high"
 )
+
+// Valid reports whether the quality is empty or one of the known tiers.
+func (q ImageQuality) Valid() bool {
+	switch q {
+	case "", ImageQualityAuto, ImageQualityLow, ImageQualityMedium, ImageQualityHigh:
+		return true
+	default:
+		return false
+	}
+}
 
 // ImageBackground controls the background of generated images. The empty value means "provider default" and is
 // omitted from the wire request.
@@ -76,9 +94,8 @@ type ImageRequest struct {
 	Mask *MediaContent
 
 	// Size is a "WxH" dimension string, "auto", or a provider-specific token (ex: Seedream "2K"). Mutually
-	// exclusive with AspectRatio.
-	//
-	// TODO(Leo): is an enum such as 'xs', 'md' better ?
+	// exclusive with AspectRatio. It overrides the resolution of Quality; prefer Quality, as the sizes are not
+	// portable across providers.
 	Size string
 
 	// AspectRatio is a ratio string such as "1:1" or "3:2" for providers that reason in ratios rather than
@@ -88,7 +105,9 @@ type ImageRequest struct {
 	// Count is the number of images to generate; 0 lets the provider default (1).
 	Count int
 
-	Format     ImageFormat
+	Format ImageFormat
+
+	// Quality picks the resolution, unless Size is set, and the effort of the generation.
 	Quality    ImageQuality
 	Background ImageBackground
 
@@ -110,6 +129,10 @@ func (r *ImageRequest) LogValue() slog.Value {
 func (r *ImageRequest) Validate() error {
 	if strings.TrimSpace(r.Prompt) == "" {
 		return errors.New("image request: prompt is required")
+	}
+
+	if !r.Quality.Valid() {
+		return fmt.Errorf("image request: quality must be auto, low, medium or high, got %q", r.Quality)
 	}
 
 	if r.Background == ImageBackgroundTransparent &&

@@ -152,7 +152,10 @@ func (h *MediaHandler) content(c *gin.Context) {
 
 func (h *MediaHandler) available(c *gin.Context) bool {
 	if h.service == nil {
-		c.JSON(http.StatusServiceUnavailable, domain.ApiCodeSystem.WithError(application.ErrMediaUnavailable))
+		c.JSON(
+			http.StatusServiceUnavailable,
+			domain.ApiCodeResourceUnavailable.WithError(application.ErrMediaUnavailable),
+		)
 		return false
 	}
 
