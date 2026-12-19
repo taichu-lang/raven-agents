@@ -3,7 +3,6 @@
     "id": "gpt-5-5",
     "name": "GPT-5.5",
     "description": "Default frontier GPT for coding, computer use, research, and knowledge work",
-    "family": "gpt",
     "reasoning": true,
     "reasoning_options": [
       {
@@ -25,7 +24,6 @@
     "id": "gpt-6.1-sol",
     "name": "GPT-6.1 Sol",
     "description": "Near-Astra performance for complex coding, computer use, and professional work at a lower cost.",
-    "family": "gpt-sol",
     "reasoning": true,
     "reasoning_options": [
       {
@@ -47,7 +45,6 @@
     "id": "gpt-5.4",
     "name": "GPT-5.4",
     "description": "Agent-ready GPT for coding and computer-use workflows at a lower cost",
-    "family": "gpt",
     "reasoning": true,
     "reasoning_options": [
       {
@@ -69,7 +66,6 @@
     "id": "gpt-6-luna",
     "name": "GPT-6 Luna",
     "description": "OpenAI's most efficient model for focused, high-volume tasks",
-    "family": "gpt-luna",
     "reasoning": true,
     "reasoning_options": [
       {
@@ -91,7 +87,6 @@
     "id": "deepseek-v4.1-flash",
     "name": "DeepSeek V4.1 Flash",
     "description": "DeepSeek V4.1 Flash model for reasoning and agentic coding",
-    "family": "deepseek-flash",
     "reasoning": true,
     "reasoning_options": [
       { "type": "toggle" },
@@ -108,7 +103,6 @@
     "id": "qwen3.8-max",
     "name": "Qwen3.8 Max",
     "description": "2.4-trillion-parameter MoE flagship for coding, professional work, multimodal understanding, and long-horizon agentic workflows",
-    "family": "qwen",
     "reasoning": true,
     "reasoning_options": [
       { "type": "toggle" },
@@ -129,7 +123,6 @@
     "id": "gpt-image-2",
     "name": "GPT Image 2",
     "description": "Image generation and editing",
-    "family": "gpt-image",
     "reasoning": false,
     "modalities": {
       "input": ["text", "image"],
@@ -137,7 +130,6 @@
     },
     "limit": { "context": 0, "output": 0 },
     "protocols": ["responses"],
-    "lab": "openai",
-    "image_streaming": true
+    "lab": "openai"
   }
 ]

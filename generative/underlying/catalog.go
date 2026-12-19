@@ -49,7 +49,6 @@ type Catalog struct {
 	ID               string            `json:"id"                         yaml:"id"`
 	Name             string            `json:"name"                       yaml:"name"`
 	Description      string            `json:"description"                yaml:"description"`
-	Family           string            `json:"family"                     yaml:"family"`
 	Reasoning        bool              `json:"reasoning"                  yaml:"reasoning"`
 	ReasoningOptions []ReasoningOption `json:"reasoning_options,omitzero" yaml:"reasoning_options,omitempty"`
 	ToolCall         bool              `json:"tool_call,omitzero"         yaml:"tool_call,omitempty"`
