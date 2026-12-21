@@ -59,10 +59,10 @@ func NewMediaMiddleware(media underlying.MediaStore, budget MediaBudget) *MediaM
 func (m *MediaMiddleware) Run(
 	next RunFunc,
 	ctx context.Context,
-	messages []*underlying.Message,
-	options *underlying.GenOptions,
+	input *underlying.GenerateRequest,
 ) underlying.ResponseStream {
-	return next(ctx, m.rewrite(ctx, messages), options)
+	input.Messages = m.rewrite(ctx, input.Messages)
+	return next(ctx, input)
 }
 
 // rewrite returns the messages prepared for the model. Messages without media are passed through as they are.

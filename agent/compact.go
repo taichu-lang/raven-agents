@@ -277,11 +277,13 @@ func (s *llmSummarizer) Summarize(
 func (s *llmSummarizer) run(ctx context.Context, prompt string) (string, *underlying.UsageContent, error) {
 	var text string
 	var usage *underlying.UsageContent
-	for chunk, err := range s.runner.Run(ctx, []*underlying.Message{
-		underlying.NewMessage(underlying.RoleUser, underlying.MessageContents{
-			underlying.NewTextContent(prompt),
-		}),
-	}, underlying.WithStream(false)) {
+	for chunk, err := range s.runner.Run(ctx, &underlying.GenerateRequest{
+		Messages: []*underlying.Message{
+			underlying.NewMessage(underlying.RoleUser, underlying.MessageContents{
+				underlying.NewTextContent(prompt),
+			}),
+		},
+	}) {
 		if err != nil {
 			return "", nil, err
 		}

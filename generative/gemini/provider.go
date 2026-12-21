@@ -107,11 +107,7 @@ func (p *Provider) modelID() string {
 	return p.options.Catalog.ID
 }
 
-func (p *Provider) GenText(
-	ctx context.Context,
-	messages []*underlying.Message,
-	options *underlying.GenOptions,
-) underlying.ResponseStream {
+func (p *Provider) GenText(ctx context.Context, input *underlying.GenerateRequest) underlying.ResponseStream {
 	return func(yield func(*underlying.ResponseChunk, error) bool) {
 		if p.err != nil {
 			p.logger.Error("invalid provider options", "err", p.err)
@@ -119,15 +115,14 @@ func (p *Provider) GenText(
 			return
 		}
 
-		opts := options.WithDefaults()
-		params, err := p.newInteraction(messages, opts)
+		params, err := p.newInteraction(input)
 		if err != nil {
 			p.logger.Error("invalid generation request", "err", err)
 			yield(nil, err)
 			return
 		}
 
-		p.logger.Debug("request of generation", "model", params.Model, "options", opts)
+		p.logger.Debug("request of generation", "input", input)
 
 		response, err := p.client.Create(ctx, operations.CreateInteractionRequest{
 			Body: operations.NewCreateInteractionRequestBody(*params),

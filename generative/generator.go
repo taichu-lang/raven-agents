@@ -10,7 +10,7 @@ import (
 )
 
 // RunFunc declares the abstract entrypoint for nodes (ex: llm, middleware) in the agent.
-type RunFunc = func(ctx context.Context, messages []*underlying.Message, options *underlying.GenOptions) underlying.ResponseStream
+type RunFunc = func(ctx context.Context, input *underlying.GenerateRequest) underlying.ResponseStream
 
 type Runner struct {
 	logger     *slog.Logger
@@ -40,47 +40,24 @@ func NewRunner(options *underlying.ProviderOptions, extra ...Middleware) *Runner
 	//      <- generator::chunk
 	//   <- logger::next
 	// <- structured_output::next
-	chain := compileRunChain(a.invoke, middlewares)
-	a.entrypoint = func(ctx context.Context, messages []*underlying.Message, options *underlying.GenOptions) underlying.ResponseStream {
-		ctx, messages, options = a.beforeRun(ctx, messages, options)
-		return chain(ctx, messages, options)
-	}
-
+	a.entrypoint = compileRunChain(a.invoke, middlewares)
 	return a
 }
 
 func (a *Runner) RunText(ctx context.Context, text string) underlying.ResponseStream {
-	return a.entrypoint(ctx, []*underlying.Message{
+	return a.entrypoint(ctx, &underlying.GenerateRequest{Messages: []*underlying.Message{
 		underlying.NewMessage(underlying.RoleUser, underlying.MessageContents{
 			underlying.NewTextContent(text),
 		}),
-	}, nil)
+	}, Stream: true})
 }
 
-func (a *Runner) Run(
-	ctx context.Context,
-	messages []*underlying.Message,
-	options ...underlying.WithGenOption,
-) underlying.ResponseStream {
-	opts := underlying.ApplyGenOptions(options)
-	return a.entrypoint(ctx, messages, opts)
+func (a *Runner) Run(ctx context.Context, input *underlying.GenerateRequest) underlying.ResponseStream {
+	return a.entrypoint(ctx, input)
 }
 
-func (a *Runner) invoke(
-	ctx context.Context,
-	messages []*underlying.Message,
-	options *underlying.GenOptions,
-) underlying.ResponseStream {
-	return a.underlying.GenText(ctx, messages, options)
-}
-
-func (a *Runner) beforeRun(
-	ctx context.Context,
-	messages []*underlying.Message,
-	options *underlying.GenOptions,
-) (context.Context, []*underlying.Message, *underlying.GenOptions) {
-	options = options.WithDefaults()
-	return ctx, messages, options
+func (a *Runner) invoke(ctx context.Context, input *underlying.GenerateRequest) underlying.ResponseStream {
+	return a.underlying.GenText(ctx, input)
 }
 
 // NewProvider builds the provider of the options, ex: for direct image generation that bypasses the runner

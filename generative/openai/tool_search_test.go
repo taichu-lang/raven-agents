@@ -46,17 +46,15 @@ func TestToolSearchRenderedAsNativeTool(t *testing.T) {
 		},
 	}
 
-	params := p.newResponsesParams("gpt-4.1", []*underlying.Message{
+	params := p.newResponsesParams("gpt-4.1", &underlying.GenerateRequest{Messages: []*underlying.Message{
 		underlying.NewMessage(underlying.RoleUser, underlying.MessageContents{
 			underlying.NewTextContent("find a pdf tool"),
 		}),
-	}, &underlying.GenOptions{
-		Tools: []tool.Tool{
-			newTestFuncTool[pdfConvertInput](t, "pdf_convert", "Converts PDF files to markdown."),
-			newTestFuncTool[pdfConvertInput](t, "kubernetes_logs", "Fetches pod logs."),
-			newTestFuncTool[toolSearchArgs](t, underlying.ToolSearchToolName, "Searches deferred tools."),
-		},
-	})
+	}, Tools: []tool.SchemaTool{
+		newTestFuncTool[pdfConvertInput](t, "pdf_convert", "Converts PDF files to markdown."),
+		newTestFuncTool[pdfConvertInput](t, "kubernetes_logs", "Fetches pod logs."),
+		newTestFuncTool[toolSearchArgs](t, underlying.ToolSearchToolName, "Searches deferred tools."),
+	}})
 
 	encoded, err := json.Marshal(params.Tools)
 	if err != nil {
@@ -118,7 +116,7 @@ func TestToolSearchCallAndOutputTravelAsTopLevelItems(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	params := p.newResponsesParams("gpt-4.1", []*underlying.Message{
+	params := p.newResponsesParams("gpt-4.1", &underlying.GenerateRequest{Messages: []*underlying.Message{
 		underlying.NewMessage(underlying.RoleUser, underlying.MessageContents{
 			underlying.NewTextContent("find a pdf tool"),
 		}),
@@ -135,7 +133,7 @@ func TestToolSearchCallAndOutputTravelAsTopLevelItems(t *testing.T) {
 				},
 			}),
 		}),
-	}, &underlying.GenOptions{})
+	}})
 
 	encoded, err := json.Marshal(params.Input)
 	if err != nil {

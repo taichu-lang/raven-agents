@@ -25,11 +25,10 @@ const thoughtID = "gemini_thought"
 const noToolsFound = "no tools matched the query"
 
 func (p *Provider) newInteraction(
-	messages []*underlying.Message,
-	options *underlying.GenOptions,
+	input *underlying.GenerateRequest,
 ) (*interactions.CreateModelInteraction, error) {
-	steps := make([]interactions.Step, 0, len(messages))
-	for _, message := range messages {
+	steps := make([]interactions.Step, 0, len(input.Messages))
+	for _, message := range input.Messages {
 		converted, err := stepsFrom(message)
 		if err != nil {
 			return nil, err
@@ -41,7 +40,7 @@ func (p *Provider) newInteraction(
 	params := &interactions.CreateModelInteraction{
 		Model:  interactions.Model(p.modelID()),
 		Input:  new(interactions.NewInteractionsInput(steps)),
-		Stream: new(options.Stream),
+		Stream: new(input.Stream),
 		// The whole history is sent on every call, so nothing needs to be kept on the server.
 		Store: new(false),
 	}
@@ -50,15 +49,29 @@ func (p *Provider) newInteraction(
 		params.SystemInstruction = new(p.options.Instructions)
 	}
 
+	config := &interactions.GenerationConfig{}
 	// The thoughts are only summarized on demand.
 	if p.options.Catalog.Reasoning {
-		params.GenerationConfig = &interactions.GenerationConfig{
-			ThinkingSummaries: new(interactions.ThinkingSummariesAuto),
+		config.ThinkingSummaries = new(interactions.ThinkingSummariesAuto)
+	}
+
+	if input.GenerationConfig != nil {
+		if effort := p.options.Catalog.ReasoningEffort(input.GenerationConfig.ReasoningLevel); effort != "" {
+			config.ThinkingLevel = new(interactions.ThinkingLevel(effort))
+		}
+
+		if input.GenerationConfig.MaxOutputTokens > 0 {
+			config.MaxOutputTokens = new(int(input.GenerationConfig.MaxOutputTokens))
 		}
 	}
 
-	if options.OutputFormat != nil {
-		schema, err := schemaToMap(options.OutputFormat.Schema)
+	if config.ThinkingSummaries != nil || config.ThinkingLevel != nil || config.MaxOutputTokens != nil {
+		params.GenerationConfig = config
+	}
+
+	format := input.GetTextResponseFormat()
+	if format != nil {
+		schema, err := schemaToMap(format.Schema)
 		if err != nil {
 			return nil, fmt.Errorf("gemini: output schema: %w", err)
 		}
@@ -71,7 +84,7 @@ func (p *Provider) newInteraction(
 		))
 	}
 
-	tools, err := toolsFrom(options.Tools)
+	tools, err := toolsFrom(input.Tools)
 	if err != nil {
 		return nil, err
 	}
@@ -310,20 +323,15 @@ func argumentsFrom(name, raw string) map[string]any {
 
 // toolsFrom declares the tools to the model. The tool carrying the reserved name underlying.ToolSearchToolName
 // is declared as the native client-executed tool search, so that the model can call the tools it finds.
-func toolsFrom(tools []tool.Tool) ([]interactions.Tool, error) {
+func toolsFrom(tools []tool.SchemaTool) ([]interactions.Tool, error) {
 	declared := make([]interactions.Tool, 0, len(tools))
 	for _, t := range tools {
-		schemaTool, ok := t.(tool.SchemaTool)
-		if !ok {
-			continue
-		}
-
-		function, err := functionFrom(schemaTool.Name(), schemaTool.Description(), schemaTool.InSchema())
+		function, err := functionFrom(t.Name(), t.Description(), t.InSchema())
 		if err != nil {
 			return nil, err
 		}
 
-		if schemaTool.Name() == underlying.ToolSearchToolName {
+		if t.Name() == underlying.ToolSearchToolName {
 			declared = append(declared, interactions.NewTool(interactions.ToolSearch{
 				Execution:   new(interactions.ExecutionClient),
 				Name:        function.Name,

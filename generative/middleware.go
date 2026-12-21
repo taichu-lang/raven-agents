@@ -8,19 +8,16 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/taichu-lang/raven-agents/generative/underlying"
 )
 
 type Middleware interface {
-	Run(
-		next RunFunc,
-		ctx context.Context,
-		messages []*underlying.Message,
-		options *underlying.GenOptions,
-	) underlying.ResponseStream
+	Run(next RunFunc, ctx context.Context, input *underlying.GenerateRequest) underlying.ResponseStream
 }
 
-// ImageRunFunc is the entrypoint of one image generation, from resolving the source images to saving the results.
+// ImageRunFunc is the entrypoint of one image generation, from resolving the source images to saving the
+// results.
 type ImageRunFunc = func(ctx context.Context, request *underlying.ImageRequest) (*ImageOutput, error)
 
 // ImageMiddleware is a Middleware that also wraps the image generations. The image runner skips the middlewares
@@ -37,14 +34,13 @@ type middlewareRunner struct {
 
 func (mr middlewareRunner) Run(
 	ctx context.Context,
-	messages []*underlying.Message,
-	options *underlying.GenOptions,
+	input *underlying.GenerateRequest,
 ) underlying.ResponseStream {
-	next := func(ctx context.Context, messages []*underlying.Message, options *underlying.GenOptions) underlying.ResponseStream {
-		return mr.next(ctx, messages, options)
+	next := func(ctx context.Context, input *underlying.GenerateRequest) underlying.ResponseStream {
+		return mr.next(ctx, input)
 	}
 
-	return mr.Middleware.Run(next, ctx, messages, options)
+	return mr.Middleware.Run(next, ctx, input)
 }
 
 // compileRunChain builds a chain of middlewares, where each middleware is applied in reverse order.
@@ -91,11 +87,10 @@ func NewLoggerMiddleware(logger *slog.Logger) Middleware {
 func (lm *LoggerMiddleware) Run(
 	next RunFunc,
 	ctx context.Context,
-	messages []*underlying.Message,
-	options *underlying.GenOptions,
+	input *underlying.GenerateRequest,
 ) underlying.ResponseStream {
 	return func(yield func(*underlying.ResponseChunk, error) bool) {
-		for chunk, err := range next(ctx, messages, options) {
+		for chunk, err := range next(ctx, input) {
 			if err != nil {
 				lm.logger.Error("error during generation", "err", err)
 			} else {
@@ -123,11 +118,10 @@ func NewSummaryTagMiddleware() Middleware {
 func (s *SummaryTagMiddleware) Run(
 	next RunFunc,
 	ctx context.Context,
-	messages []*underlying.Message,
-	options *underlying.GenOptions,
+	input *underlying.GenerateRequest,
 ) underlying.ResponseStream {
 	return func(yield func(*underlying.ResponseChunk, error) bool) {
-		for chunk, err := range next(ctx, messages, options) {
+		for chunk, err := range next(ctx, input) {
 			if err == nil && chunk.Type == underlying.ResponseChunkTypeFinal {
 				chunk = &underlying.ResponseChunk{
 					Message:      chunk.Message,
@@ -153,15 +147,15 @@ func NewStructuredOutputMiddleware() Middleware {
 func (s *StructuredOutputMiddleware) Run(
 	next RunFunc,
 	ctx context.Context,
-	messages []*underlying.Message,
-	options *underlying.GenOptions,
+	input *underlying.GenerateRequest,
 ) underlying.ResponseStream {
 	return func(yield func(*underlying.ResponseChunk, error) bool) {
-		for chunk, err := range next(ctx, messages, options) {
+		for chunk, err := range next(ctx, input) {
 			// chunk might be nil if has error.
-			if options != nil && options.OutputFormat != nil {
+			format := input.GetTextResponseFormat()
+			if format != nil {
 				if err == nil && chunk.Type == underlying.ResponseChunkTypeFinal {
-					if formatErr := validateStructuredOutput(options.OutputFormat, chunk.Contents); formatErr != nil {
+					if formatErr := validateStructuredOutput(format.Schema, chunk.Contents); formatErr != nil {
 						err = fmt.Errorf("non structured output: %w", formatErr)
 					}
 				}
@@ -175,7 +169,7 @@ func (s *StructuredOutputMiddleware) Run(
 }
 
 func validateStructuredOutput(
-	format *underlying.OutputFormatOption,
+	schema *jsonschema.Schema,
 	contents underlying.MessageContents,
 ) error {
 	var text strings.Builder
@@ -190,7 +184,7 @@ func validateStructuredOutput(
 		return fmt.Errorf("output is not valid json: %w", err)
 	}
 
-	resolved, err := format.Schema.Resolve(nil)
+	resolved, err := schema.Resolve(nil)
 	if err != nil {
 		return fmt.Errorf("resolve output schema: %w", err)
 	}

@@ -19,21 +19,28 @@ const summaryHeader = "[context summary]\n"
 // stored in EncryptedContent.
 const redactedThinkingID = "redacted_thinking"
 
-func (p *Provider) newMessageParams(
-	messages []*underlying.Message,
-	options *underlying.GenOptions,
-) (*anthropic.MessageNewParams, error) {
+func (p *Provider) newMessageParams(input *underlying.GenerateRequest) (*anthropic.MessageNewParams, error) {
 	params := &anthropic.MessageNewParams{
 		Model:     anthropic.Model(p.modelID()),
 		MaxTokens: p.maxTokens(),
-		Messages:  make([]anthropic.MessageParam, 0, len(messages)),
+		Messages:  make([]anthropic.MessageParam, 0, len(input.Messages)),
 	}
 
 	if p.options.Instructions != "" {
 		params.System = []anthropic.TextBlockParam{{Text: p.options.Instructions}}
 	}
 
-	for _, message := range messages {
+	if input.GenerationConfig != nil {
+		if input.GenerationConfig.MaxOutputTokens > 0 {
+			params.MaxTokens = input.GenerationConfig.MaxOutputTokens
+		}
+
+		if effort := p.options.Catalog.ReasoningEffort(input.GenerationConfig.ReasoningLevel); effort != "" {
+			params.OutputConfig.Effort = anthropic.OutputConfigEffort(effort)
+		}
+	}
+
+	for _, message := range input.Messages {
 		param, err := messageParamFrom(message)
 		if err != nil {
 			return nil, err
@@ -45,8 +52,9 @@ func (p *Provider) newMessageParams(
 		}
 	}
 
-	if options.OutputFormat != nil {
-		schema, err := schemaToMap(options.OutputFormat.Schema)
+	format := input.GetTextResponseFormat()
+	if format != nil {
+		schema, err := schemaToMap(format.Schema)
 		if err != nil {
 			return nil, err
 		}
@@ -54,7 +62,7 @@ func (p *Provider) newMessageParams(
 		params.OutputConfig.Format.Schema = schema
 	}
 
-	tools, err := p.toolParamsFrom(options.Tools)
+	tools, err := p.toolParamsFrom(input.Tools)
 	if err != nil {
 		return nil, err
 	}
@@ -175,28 +183,23 @@ func reasoningBlockFrom(c *underlying.ReasoningContent) (anthropic.ContentBlockP
 	return anthropic.NewThinkingBlock(c.EncryptedContent, c.Summary), true, nil
 }
 
-func (p *Provider) toolParamsFrom(tools []tool.Tool) ([]anthropic.ToolUnionParam, error) {
+func (p *Provider) toolParamsFrom(tools []tool.SchemaTool) ([]anthropic.ToolUnionParam, error) {
 	params := make([]anthropic.ToolUnionParam, 0, len(tools))
 
 	for _, t := range tools {
-		schemaTool, ok := t.(tool.SchemaTool)
-		if !ok {
-			continue
-		}
-
 		// The tool search is a native item of the OpenAI Responses API only.
-		if schemaTool.Name() == underlying.ToolSearchToolName {
+		if t.Name() == underlying.ToolSearchToolName {
 			p.logger.Warn("tool search is not supported, skipped")
 			continue
 		}
 
-		inputSchema, err := toolInputSchemaFrom(schemaTool.InSchema())
+		inputSchema, err := toolInputSchemaFrom(t.InSchema())
 		if err != nil {
-			return nil, fmt.Errorf("claude: schema of tool %q: %w", schemaTool.Name(), err)
+			return nil, fmt.Errorf("claude: schema of tool %q: %w", t.Name(), err)
 		}
 
-		param := anthropic.ToolUnionParamOfTool(inputSchema, schemaTool.Name())
-		param.OfTool.Description = anthropic.String(schemaTool.Description())
+		param := anthropic.ToolUnionParamOfTool(inputSchema, t.Name())
+		param.OfTool.Description = anthropic.String(t.Description())
 		params = append(params, param)
 	}
 

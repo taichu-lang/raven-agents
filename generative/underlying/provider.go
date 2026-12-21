@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"iter"
+	"log/slog"
 	"reflect"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -36,7 +37,8 @@ const ToolSearchToolName = "tool_search"
 // not be directly transferable to another model. So by design, each provider instance owns the `model` and
 // `instructions`.
 type ProviderOptions struct {
-	ApiKey       string   `yaml:"api_key"               json:"api_key"`
+	ApiKey string `yaml:"api_key"               json:"api_key"`
+	// TODO(Leo): remove. Use instructions in GenerateRequest instead.
 	Instructions string   `yaml:"instructions,omitzero" json:"instructions,omitzero"`
 	Catalog      *Catalog `yaml:"catalog"               json:"catalog"`
 
@@ -60,92 +62,17 @@ func (p *ProviderOptions) Validate() error {
 	return nil
 }
 
-type OutputFormatOption struct {
-	Schema   *jsonschema.Schema
-	TypeName string
-}
-
-type GenOptions struct {
-	Stream bool
-
-	// OutputFormat is the schema of response what we want to get from llm, i.e., structured model outputs.
-	OutputFormat *OutputFormatOption
-
-	Tools []tool.Tool
-
-	// Image tunes image generation; nil uses the defaults of the image model.
-	Image *ImageGenOptions
-}
-
-// ImageGenOptions are the options of an image generation run.
-type ImageGenOptions struct {
-	// AspectRatio is "1:1", "3:2" or "2:3"; empty lets the model decide.
-	AspectRatio string
-}
-
-type WithGenOption func(*GenOptions)
-
-func WithStream(stream bool) WithGenOption {
-	return func(o *GenOptions) {
-		o.Stream = stream
-	}
-}
-
-func WithOutputFormat[Out any]() WithGenOption {
+func WithTextOutputFormat[Out any]() (string, *jsonschema.Schema) {
 	schema, err := tool.SchemaFor[Out]()
 	if err != nil {
-		panic(err)
+		slog.Error("failed to resolve output format", "err", err)
+		return "", nil
 	}
 
 	var zero Out
 	t := reflect.TypeOf(&zero).Elem()
 
-	return func(o *GenOptions) {
-		o.OutputFormat = &OutputFormatOption{
-			Schema:   schema,
-			TypeName: t.Name(),
-		}
-	}
-}
-
-func WithTool(t tool.Tool) WithGenOption {
-	return func(o *GenOptions) {
-		o.Tools = append(o.Tools, t)
-	}
-}
-
-// WithImageOptions sets the options of an image generation run.
-func WithImageOptions(image *ImageGenOptions) WithGenOption {
-	return func(o *GenOptions) {
-		o.Image = image
-	}
-}
-
-func ApplyGenOptions(options []WithGenOption) *GenOptions {
-	opts := &GenOptions{
-		Stream: true,
-	}
-
-	for _, opt := range options {
-		opt(opts)
-	}
-
-	return opts
-}
-
-// WithDefaults returns a copy of the options with the defaults filled in; nil options are all defaults, which
-// streams.
-func (o *GenOptions) WithDefaults() *GenOptions {
-	if o == nil {
-		return &GenOptions{Stream: true}
-	}
-
-	return &GenOptions{
-		Stream:       o.Stream,
-		OutputFormat: o.OutputFormat,
-		Tools:        o.Tools,
-		Image:        o.Image,
-	}
+	return t.Name(), schema
 }
 
 // ImageStream is the pull-based stream of image generation chunks, mirroring ResponseStream. The terminal chunk
@@ -160,7 +87,7 @@ type ImageStream = iter.Seq2[*ImageChunk, error]
 // If a provider does not support a capability, it may implement it as e.g. panic("not implemented").
 // Callers should decide based on the model's catalog.
 type Provider interface {
-	GenText(ctx context.Context, messages []*Message, options *GenOptions) ResponseStream
+	GenText(ctx context.Context, input *GenerateRequest) ResponseStream
 	GenImageStream(ctx context.Context, req *ImageRequest) (ImageStream, error)
 	GenImage(ctx context.Context, req *ImageRequest) (*ImageResult, error)
 }

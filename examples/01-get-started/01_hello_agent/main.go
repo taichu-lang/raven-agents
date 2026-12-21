@@ -23,7 +23,7 @@ func main() {
 		ChatURL:      fmt.Sprintf("%s/v1/responses", os.Getenv("OPENAI_API")),
 		Instructions: "You are a helpful assistant!",
 		Catalog: &underlying.Catalog{
-			ID: "gpt-4.1",
+			ID: "gpt-5.4",
 		},
 	})
 

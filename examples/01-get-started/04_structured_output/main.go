@@ -29,18 +29,31 @@ func main() {
 		},
 	})
 
+	name, format := underlying.WithTextOutputFormat[Entities]()
+	if format == nil {
+		return
+	}
+
 	for chunk, err := range model.Run(
 		context.Background(),
-		[]*underlying.Message{
-			{
-				ID:   "0",
-				Role: underlying.RoleUser,
-				Contents: underlying.MessageContents{
-					underlying.NewTextContent("The quick brown fox jumps over the lazy dog with piercing blue eyes"),
+		&underlying.GenerateRequest{
+			Messages: []*underlying.Message{
+				{
+					ID:   "0",
+					Role: underlying.RoleUser,
+					Contents: underlying.MessageContents{
+						underlying.NewTextContent("The quick brown fox jumps over the lazy dog with piercing blue eyes"),
+					},
+				},
+			},
+			ResponseFormat: []*underlying.ResponseFormat{
+				{
+					Type:   "text",
+					Name:   name,
+					Schema: format,
 				},
 			},
 		},
-		underlying.WithOutputFormat[Entities](),
 	) {
 		if err != nil {
 			slog.Error("something wrong", "err", err)

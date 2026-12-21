@@ -106,8 +106,8 @@ func (r *ToolRegistry) Search(ctx context.Context, query string, limit int) ([]F
 	return filtered, nil
 }
 
-func (r *ToolRegistry) Active() []FuncTool {
-	tools := make([]FuncTool, 0, 1)
+func (r *ToolRegistry) Active() []SchemaTool {
+	tools := make([]SchemaTool, 0, 1)
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 

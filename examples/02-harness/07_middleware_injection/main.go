@@ -21,11 +21,10 @@ type CustomMiddleware struct {
 func (c *CustomMiddleware) Run(
 	next generative.RunFunc,
 	ctx context.Context,
-	messages []*underlying.Message,
-	options *underlying.GenOptions,
+	input *underlying.GenerateRequest,
 ) underlying.ResponseStream {
 	return func(yield func(*underlying.ResponseChunk, error) bool) {
-		for chunk, err := range next(ctx, messages, options) {
+		for chunk, err := range next(ctx, input) {
 			if err == nil && chunk != nil && chunk.Type == underlying.ResponseChunkTypeUsage {
 				c.tokens += chunk.Contents[0].(*underlying.UsageContent).Total
 			}

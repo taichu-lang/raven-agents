@@ -312,7 +312,7 @@ func (a *Agent) Resume(ctx context.Context, resume []*underlying.ToolResultConte
 
 // loop iterates until the turn is done, paused for the user, or failed.
 func (a *Agent) loop(ctx context.Context) error {
-	opts := a.generationOptions()
+	tools := a.ToolRegistry.Active()
 
 	for {
 		if a.Budget.Exceeded(a.State) {
@@ -321,7 +321,7 @@ func (a *Agent) loop(ctx context.Context) error {
 		}
 
 		a.State.Iterations++
-		if err := a.iterate(ctx, opts); err != nil {
+		if err := a.iterate(ctx, tools); err != nil {
 			if errors.Is(err, ErrCompactionExhausted) {
 				a.State.Status = database.TurnStatusInterrupted
 			} else {
@@ -345,7 +345,7 @@ func (a *Agent) loop(ctx context.Context) error {
 
 func (a *Agent) iterate(
 	ctx context.Context,
-	opts []underlying.WithGenOption,
+	tools []tool.SchemaTool,
 ) error {
 	a.onEvent(ctx, event.SourceTypeAgent, event.EventIterationStart, a.State.Iterations)
 	// Searches are returned from the previous iteration; they run before the tool calls (and
@@ -380,7 +380,7 @@ func (a *Agent) iterate(
 	// The input is captured at the call site so that it includes the tool results just added by
 	// invokeToolCalls; consumers can rely on llm.start preceding the delta/usage/complete events.
 	a.onEvent(ctx, event.SourceTypeAgent, event.EventLLMStart, a.contextManager.Messages)
-	for chunk, err := range a.text.Run(ctx, a.contextManager.Messages, opts...) {
+	for chunk, err := range a.text.Run(ctx, &underlying.GenerateRequest{Messages: a.contextManager.Messages, Tools: tools, Stream: true}) {
 		if err != nil {
 			a.onEvent(ctx, event.SourceTypeAgent, event.EventLLMError, err)
 			return err

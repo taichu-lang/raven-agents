@@ -29,6 +29,9 @@ const (
 	LabTencent   Lab = "tencent"
 )
 
+// reasoningOptionEffort is the effort value in ReasoningOptions.
+const reasoningOptionEffort = "effort"
+
 type ReasoningOption struct {
 	Type   string   `json:"type"   yaml:"type"`
 	Values []string `json:"values" yaml:"values"`
@@ -78,4 +81,67 @@ func (c *Catalog) Kind() ModelKind {
 	}
 
 	return ModelKindText
+}
+
+// ReasoningLevel is the effort of a reasoning model, the same for all the providers: each adapter maps it onto
+// the effort its model takes, see Catalog.ReasoningEffort.
+type ReasoningLevel string
+
+const (
+	ReasoningLevelNone   ReasoningLevel = "none"
+	ReasoningLevelLow    ReasoningLevel = "low"
+	ReasoningLevelMedium ReasoningLevel = "medium"
+	ReasoningLevelHigh   ReasoningLevel = "high"
+)
+
+// Valid reports whether the level is one of the levels; empty is valid and means the default of the model.
+func (l ReasoningLevel) Valid() bool {
+	switch l {
+	case "", ReasoningLevelNone, ReasoningLevelLow, ReasoningLevelMedium, ReasoningLevelHigh:
+		return true
+	default:
+		return false
+	}
+}
+
+// reasoningEffortScale orders the effort values the providers take, from the least to the most effort.
+var reasoningEffortScale = []string{"none", "minimal", "low", "medium", "high", "xhigh", "max"}
+
+// ReasoningEffort returns the effort value of the model closest to the level, preferring the lesser effort
+// between two equally close ones. It is empty for an empty level, a model that is not a reasoning one, or a
+// model listing no effort value, which the adapters leave to the default of the model. The values outside
+// reasoningEffortScale are skipped.
+//
+// TODO(Leo): only the "effort" option is read: "toggle" (turning the thinking off) and "budget_tokens" are left
+// out, as each upstream takes them by a field of its own, see the reasoning of the openai adapter.
+func (c *Catalog) ReasoningEffort(level ReasoningLevel) string {
+	target := slices.Index(reasoningEffortScale, string(level))
+	if target < 0 || !c.Reasoning {
+		return ""
+	}
+
+	best, bestDistance := "", len(reasoningEffortScale)
+	for _, option := range c.ReasoningOptions {
+		if option.Type != reasoningOptionEffort {
+			continue
+		}
+
+		for _, value := range option.Values {
+			index := slices.Index(reasoningEffortScale, value)
+			if index < 0 {
+				continue
+			}
+
+			distance := index - target
+			if distance < 0 {
+				distance = -distance
+			}
+
+			if distance < bestDistance || (distance == bestDistance && index < target) {
+				best, bestDistance = value, distance
+			}
+		}
+	}
+
+	return best
 }

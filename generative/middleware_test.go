@@ -12,8 +12,7 @@ import (
 func TestSummaryTagMiddleware(t *testing.T) {
 	next := func(
 		ctx context.Context,
-		messages []*underlying.Message,
-		options *underlying.GenOptions,
+		input *underlying.GenerateRequest,
 	) underlying.ResponseStream {
 		return func(yield func(*underlying.ResponseChunk, error) bool) {
 			chunks := []*underlying.ResponseChunk{
@@ -29,7 +28,7 @@ func TestSummaryTagMiddleware(t *testing.T) {
 		}
 	}
 
-	stream := NewSummaryTagMiddleware().Run(next, context.Background(), nil, nil)
+	stream := NewSummaryTagMiddleware().Run(next, context.Background(), nil)
 
 	var types []underlying.ResponseChunkType
 	for chunk, err := range stream {

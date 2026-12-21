@@ -4,7 +4,9 @@ import (
 	"log/slog"
 	"strings"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/google/uuid"
+	"github.com/taichu-lang/raven-agents/tool"
 )
 
 type MessageContents []MessageContent
@@ -80,4 +82,70 @@ func NewMessage(role Role, contents MessageContents) *Message {
 		Role:     role,
 		Contents: contents,
 	}
+}
+
+// Output types of a ResponseFormat.
+const (
+	ResponseFormatText  = "text"
+	ResponseFormatImage = "image"
+)
+
+// GenerateRequest is the IR of generative request for all modalities.
+type GenerateRequest struct {
+	Model string `json:"model"`
+
+	// Instructions is the system prompt; the server adds none.
+	Instructions string `json:"instructions,omitzero"`
+
+	Messages []*Message `json:"messages"`
+
+	// Tools are declared to the model; they run on the client.
+	Tools []tool.SchemaTool `json:"tools,omitzero"`
+
+	// Stream answers with server-sent events rather than one response. Image models do not stream.
+	Stream bool `json:"stream,omitzero"`
+
+	GenerationConfig *GenerationConfig `json:"generation_config,omitzero"`
+
+	// ResponseFormat configures the output, at most one entry per output type.
+	ResponseFormat []*ResponseFormat `json:"response_format,omitzero"`
+}
+
+// GenerationConfig is the configuration of the generation shared by all the models.
+type GenerationConfig struct {
+	ReasoningLevel  ReasoningLevel `json:"reasoning_level,omitzero"`
+	MaxOutputTokens int64          `json:"max_output_tokens,omitzero"`
+}
+
+// ResponseFormat configures one output type. The text one carries the schema of a structured output, the image
+// one the options of the generated images; the prompt, the source images and the mask are inputs, carried by
+// the messages.
+type ResponseFormat struct {
+	Type string `json:"type"`
+
+	// Text.
+	Name   string             `json:"name,omitzero"`
+	Schema *jsonschema.Schema `json:"schema,omitzero"`
+
+	// Image.
+	Size        string       `json:"size,omitzero"`
+	AspectRatio string       `json:"aspect_ratio,omitzero"`
+	Quality     ImageQuality `json:"quality,omitzero"`
+	Format      ImageFormat  `json:"format,omitzero"`
+}
+
+func (r *GenerateRequest) GetTextResponseFormat() *ResponseFormat {
+	if len(r.ResponseFormat) == 0 {
+		return nil
+	}
+
+	for _, format := range r.ResponseFormat {
+		if format.Type == ResponseFormatText {
+			if format.Schema != nil {
+				return format
+			}
+		}
+	}
+
+	return nil
 }

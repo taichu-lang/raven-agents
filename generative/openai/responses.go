@@ -41,15 +41,10 @@ func (p *Provider) modelID() string {
 	return p.options.Catalog.ID
 }
 
-func (p *Provider) GenText(
-	ctx context.Context,
-	messages []*underlying.Message,
-	options *underlying.GenOptions,
-) underlying.ResponseStream {
+func (p *Provider) GenText(ctx context.Context, input *underlying.GenerateRequest) underlying.ResponseStream {
 	return func(yield func(*underlying.ResponseChunk, error) bool) {
 		model := p.modelID()
-		opts := options.WithDefaults()
-		params := p.newResponsesParams(model, messages, opts)
+		params := p.newResponsesParams(model, input)
 		body, err := json.Marshal(params)
 		if err != nil {
 			p.logger.Error("invalid generation request", "err", err)
@@ -57,15 +52,7 @@ func (p *Provider) GenText(
 			return
 		}
 
-		p.logger.Debug(
-			"request body of generation",
-			"model",
-			model,
-			"options",
-			opts,
-			"body",
-			params,
-		)
+		p.logger.Debug("request body of generation", "model", model, "body", params)
 
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.options.ChatURL, bytes.NewReader(body))
 		if err != nil {
@@ -76,7 +63,7 @@ func (p *Provider) GenText(
 
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("Authorization", "Bearer "+p.options.ApiKey)
-		if opts.Stream {
+		if input.Stream {
 			streaming := p.getStreaming(req)
 			defer func() {
 				streaming.Close()
@@ -209,35 +196,30 @@ func (p *Provider) getStreaming(
 	return ssestream.NewStream[responses.ResponseStreamEventUnion](ssestream.NewDecoder(resp), err)
 }
 
-func (p *Provider) newResponsesParams(
-	model string,
-	messages []*underlying.Message,
-	options *underlying.GenOptions,
-) *ResponsesParams {
+func (p *Provider) newResponsesParams(model string, input *underlying.GenerateRequest) *ResponsesParams {
 	params := &ResponsesParams{
 		Model:        model,
-		Stream:       options.Stream,
+		Stream:       input.Stream,
 		Instructions: p.options.Instructions,
-		Input:        make(ResponsesInput, 0, len(messages)),
+		Input:        make(ResponsesInput, 0, len(input.Messages)),
 	}
 
-	for _, msg := range messages {
+	for _, msg := range input.Messages {
 		params.Input = append(params.Input, inputItemsFromMessage(msg)...)
 	}
 
-	if options.OutputFormat != nil {
+	format := input.GetTextResponseFormat()
+	if format != nil {
 		params.Text = &InputTextConfig{
 			Format: &InputFormatJSONSchema{
 				Type:   "json_schema",
-				Schema: options.OutputFormat.Schema,
-				Name:   options.OutputFormat.TypeName,
+				Schema: format.Schema,
+				Name:   format.Name,
 			},
 		}
 	}
 
-	if len(options.Tools) > 0 {
-		params.Tools = toolDefinitionsFromOptions(options.Tools)
-	}
+	params.Tools = toolDefinitionsFromOptions(input.Tools)
 
 	return params
 }

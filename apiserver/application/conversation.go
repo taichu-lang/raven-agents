@@ -156,7 +156,7 @@ func (s *ChatService) NewTitleGeneration(
 
 func (g *TitleGeneration) generate(ctx context.Context, runner *generative.Runner, input string) string {
 	var title string
-	for chunk, err := range runner.Run(ctx, []*underlying.Message{
+	for chunk, err := range runner.Run(ctx, &underlying.GenerateRequest{Messages: []*underlying.Message{
 		{
 			ID:   uuid.NewString(),
 			Role: underlying.RoleUser,
@@ -164,7 +164,7 @@ func (g *TitleGeneration) generate(ctx context.Context, runner *generative.Runne
 				underlying.NewTextContent(input),
 			},
 		},
-	}, underlying.WithStream(false)) {
+	}}) {
 		// Do not return here, i.e., do not break the stream iteration.
 		if err == nil && chunk.Type == underlying.ResponseChunkTypeFinal {
 			title = chunk.Contents.CollectText()

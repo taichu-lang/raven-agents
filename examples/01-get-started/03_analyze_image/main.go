@@ -31,21 +31,24 @@ func main() {
 
 	for chunk, err := range model.Run(
 		context.Background(),
-		[]*underlying.Message{
-			{
-				ID:   "0",
-				Role: underlying.RoleUser,
-				Contents: underlying.MessageContents{
-					underlying.NewTextContent("what's in this image?"),
+		&underlying.GenerateRequest{
+			Messages: []*underlying.Message{
+				{
+					ID:   "0",
+					Role: underlying.RoleUser,
+					Contents: underlying.MessageContents{
+						underlying.NewTextContent("what's in this image?"),
+					},
+				},
+				{
+					ID:   "1",
+					Role: underlying.RoleUser,
+					Contents: underlying.MessageContents{
+						underlying.NewMediaContentFromData(underlying.MediaTypeImageJPG, imageData),
+					},
 				},
 			},
-			{
-				ID:   "1",
-				Role: underlying.RoleUser,
-				Contents: underlying.MessageContents{
-					underlying.NewMediaContentFromData(underlying.MediaTypeImageJPG, imageData),
-				},
-			},
+			Stream: true,
 		},
 	) {
 		if err != nil {

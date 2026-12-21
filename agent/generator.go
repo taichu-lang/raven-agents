@@ -89,18 +89,6 @@ func compactionMiddlewares(options *AgentOptions) []generative.Middleware {
 	return append([]generative.Middleware{media}, options.Middlewares...)
 }
 
-// generationOptions are the options of every iteration of the turn; they stay immutable during the turn. The
-// image model takes no tools.
-func (a *Agent) generationOptions() []underlying.WithGenOption {
-	tools := a.ToolRegistry.Active()
-	opts := make([]underlying.WithGenOption, 0, len(tools))
-	for _, t := range tools {
-		opts = append(opts, underlying.WithTool(t))
-	}
-
-	return opts
-}
-
 // Definition of builtin `image_generation` tool.
 
 type ImageGenerationInput struct {

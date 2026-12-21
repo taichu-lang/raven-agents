@@ -19,7 +19,7 @@ type searchInput struct {
 	Query string `json:"query" jsonschema:"What to look for."`
 }
 
-func newTestTool(t *testing.T, name string) tool.Tool {
+func newTestTool(t *testing.T, name string) tool.SchemaTool {
 	t.Helper()
 
 	created, err := functool.New(functool.Config{Name: name, Description: "Describes " + name},
@@ -138,7 +138,13 @@ func TestStreamThoughtTextAndToolCall(t *testing.T) {
 		`{"event_type":"interaction.completed","interaction":{"id":"i1","status":"requires_action","usage":{"total_input_tokens":62,"total_cached_tokens":10,"total_output_tokens":171,"total_thought_tokens":297,"total_tokens":530}}}`,
 	))
 
-	chunks := collect(t, provider.GenText(t.Context(), []*underlying.Message{userMessage("hi")}, nil))
+	chunks := collect(
+		t,
+		provider.GenText(
+			t.Context(),
+			&underlying.GenerateRequest{Messages: []*underlying.Message{userMessage("hi")}},
+		),
+	)
 	assertJSON(t, chunks, `[
 		{"id":"i1","role":"assistant","contents":[{"text":"Let ","type":"text"}],"type":"reasoning.delta"},
 		{"id":"i1","role":"assistant","contents":[{"text":"me think","type":"text"}],"type":"reasoning.delta"},
@@ -171,7 +177,13 @@ func TestStreamContinuation(t *testing.T) {
 		`{"event_type":"interaction.completed","interaction":{"id":"i2","status":"completed","usage":{"total_input_tokens":6,"total_output_tokens":2}}}`,
 	))
 
-	chunks := collect(t, provider.GenText(t.Context(), []*underlying.Message{userMessage("hi")}, nil))
+	chunks := collect(
+		t,
+		provider.GenText(
+			t.Context(),
+			&underlying.GenerateRequest{Messages: []*underlying.Message{userMessage("hi")}},
+		),
+	)
 	if len(*requests) != 2 || (*requests)[1]["continuation_token"] != "next" {
 		t.Fatalf("the generation was not resumed: %v", *requests)
 	}
@@ -189,8 +201,13 @@ func TestNonStreaming(t *testing.T) {
 		{"type":"model_output","content":[{"type":"text","text":"Hello"}]}
 	],"usage":{"total_input_tokens":1,"total_output_tokens":2}}`)
 
-	options := &underlying.GenOptions{Stream: false}
-	chunks := collect(t, provider.GenText(t.Context(), []*underlying.Message{userMessage("hi")}, options))
+	chunks := collect(
+		t,
+		provider.GenText(
+			t.Context(),
+			&underlying.GenerateRequest{Messages: []*underlying.Message{userMessage("hi")}},
+		),
+	)
 	if len(chunks) != 2 {
 		t.Fatalf("got %d chunks, want usage and final", len(chunks))
 	}
@@ -211,7 +228,7 @@ func TestStreamFailures(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			provider, _ := testServer(t, "text/event-stream", events)
 			var failure error
-			for _, err := range provider.GenText(t.Context(), []*underlying.Message{userMessage("hi")}, nil) {
+			for _, err := range provider.GenText(t.Context(), &underlying.GenerateRequest{Messages: []*underlying.Message{userMessage("hi")}, Stream: true}) {
 				failure = err
 			}
 
@@ -253,14 +270,34 @@ func TestRequestBody(t *testing.T) {
 		}),
 	}
 
-	options := &underlying.GenOptions{
-		Tools: []tool.Tool{newTestTool(t, "weather"), newTestTool(t, underlying.ToolSearchToolName)},
+	name, format := underlying.WithTextOutputFormat[searchInput]()
+	if format == nil {
+		t.FailNow()
+		return
 	}
-	underlying.WithOutputFormat[searchInput]()(options)
-	collect(t, provider.GenText(t.Context(), messages, options))
 
-	schema := `{"additionalProperties":false,"properties":{
-		"query":{"description":"What to look for.","type":"string"}},"required":["query"],"type":"object"}`
+	collect(
+		t,
+		provider.GenText(
+			t.Context(),
+			&underlying.GenerateRequest{
+				Messages: messages,
+				Tools: []tool.SchemaTool{
+					newTestTool(t, "weather"),
+					newTestTool(t, underlying.ToolSearchToolName),
+				},
+				ResponseFormat: []*underlying.ResponseFormat{
+					{
+						Type:   "text",
+						Name:   name,
+						Schema: format,
+					},
+				},
+			},
+		),
+	)
+
+	schema := `{"additionalProperties":false,"properties":{"query":{"description":"What to look for.","type":"string"}},"required":["query"],"type":"object"}`
 	assertJSON(t, (*requests)[0], `{
 		"model":"gemini-4-argon","store":false,"stream":false,"system_instruction":"Be brief.",
 		"generation_config":{"thinking_summaries":"auto"},

@@ -19,7 +19,7 @@ func main() {
 		ChatURL:      fmt.Sprintf("%s/v1/responses", os.Getenv("OPENAI_API")),
 		Instructions: "You are a helpful assistant!",
 		Catalog: &underlying.Catalog{
-			ID: "gpt-4.1",
+			ID: "gpt-5.4",
 		},
 	})
 
@@ -32,7 +32,7 @@ func main() {
 		},
 	})
 
-	for chunk, err := range model.Run(context.Background(), messages) {
+	for chunk, err := range model.Run(context.Background(), &underlying.GenerateRequest{Messages: messages, Stream: true}) {
 		if err != nil {
 			slog.Error("something wrong", "err", err)
 			return
@@ -55,7 +55,7 @@ func main() {
 		},
 	})
 
-	for chunk, err := range model.Run(context.Background(), messages) {
+	for chunk, err := range model.Run(context.Background(), &underlying.GenerateRequest{Messages: messages, Stream: true}) {
 		if err != nil {
 			slog.Error("something wrong", "err", err)
 			return

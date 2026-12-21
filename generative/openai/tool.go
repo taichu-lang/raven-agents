@@ -109,21 +109,16 @@ type ToolSearchOutputItem struct {
 // schema are skipped, since the Responses API requires a JSON schema of parameters for each function tool. The
 // tool carrying the reserved name underlying.ToolSearchToolName is rendered as the native client-executed
 // tool_search tool instead of a function tool (name as protocol).
-func toolDefinitionsFromOptions(tools []tool.Tool) []Tool {
+func toolDefinitionsFromOptions(tools []tool.SchemaTool) []Tool {
 	defs := make([]Tool, 0, len(tools))
 	for _, t := range tools {
-		st, ok := t.(tool.SchemaTool)
-		if !ok {
-			continue
-		}
-
-		if st.Name() == underlying.ToolSearchToolName {
+		if t.Name() == underlying.ToolSearchToolName {
 			defs = append(defs, Tool{
 				ToolSearchTool: &ToolSearchTool{
 					Type:        toolSearchTypeToolSearch,
 					Execution:   toolSearchExecutionClient,
-					Description: st.Description(),
-					Parameters:  st.InSchema(),
+					Description: t.Description(),
+					Parameters:  t.InSchema(),
 				},
 			})
 			continue
@@ -132,9 +127,9 @@ func toolDefinitionsFromOptions(tools []tool.Tool) []Tool {
 		defs = append(defs, Tool{
 			FunctionTool: &FunctionTool{
 				Type:        "function",
-				Name:        st.Name(),
-				Description: st.Description(),
-				Parameters:  st.InSchema(),
+				Name:        t.Name(),
+				Description: t.Description(),
+				Parameters:  t.InSchema(),
 			},
 		})
 	}

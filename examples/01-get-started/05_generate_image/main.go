@@ -65,7 +65,7 @@ func main() {
 		underlying.MessageContents{underlying.NewTextContent("Describe the edited image in one sentence.")},
 		edited.Contents()...,
 	))
-	for chunk, err := range vision.Run(ctx, []*underlying.Message{feedback}) {
+	for chunk, err := range vision.Run(ctx, &underlying.GenerateRequest{Messages: []*underlying.Message{feedback}}) {
 		if err != nil {
 			slog.Error("vision feedback failed", "err", err)
 			return
