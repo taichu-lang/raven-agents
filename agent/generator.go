@@ -53,14 +53,18 @@ type MediaOutput interface {
 	ToolMedia() []*underlying.MediaContent
 }
 
-// newTextRunner builds the text model of the agent, nil for an image model. The media middleware runs first,
-// so the other middlewares (ex: metering) see the request as the provider does.
-func newTextRunner(options *AgentOptions) *generative.Runner {
+// newRunner builds the runner of the agent with the middleware chain of the model's modality. Text models use
+// the conversation media middleware and structured output validation; image models use the image media
+// middleware, which resolves the source references and saves the generated images.
+func newRunner(options *AgentOptions) *generative.Runner {
+	middlewares := make([]generative.Middleware, 0, len(options.Middlewares)+2)
 	if options.Generator.Catalog.Kind() == underlying.ModelKindImage {
-		return nil
+		middlewares = append(middlewares, options.Middlewares...)
+		middlewares = append(middlewares, generative.NewImageMediaMiddleware(options.Media))
+		return generative.NewRunner(options.Generator, middlewares...)
 	}
 
-	middlewares := options.Middlewares
+	middlewares = append(middlewares, generative.NewStructuredOutputMiddleware())
 	if options.Media != nil {
 		budget := generative.MediaBudget{}
 		if options.Generator.Catalog.AcceptsImage() {
@@ -71,10 +75,10 @@ func newTextRunner(options *AgentOptions) *generative.Runner {
 			budget.PDFs = generative.DefaultDocumentBudget
 		}
 
-		media := generative.NewMediaMiddleware(options.Media, budget)
-		middlewares = append([]generative.Middleware{media}, middlewares...)
+		middlewares = append(middlewares, generative.NewMediaMiddleware(options.Media, budget))
 	}
 
+	middlewares = append(middlewares, options.Middlewares...)
 	return generative.NewRunner(options.Generator, middlewares...)
 }
 
@@ -111,7 +115,9 @@ func (o *ImageGenerationOutput) ToolMedia() []*underlying.MediaContent {
 // NewImageGenerationTool creates the builtin `image_generation` tool of chat mode. It runs the image model
 // through the same image runner as image mode.
 func NewImageGenerationTool(media underlying.MediaStore, options *ImageOptions) tool.FuncTool {
-	runner := generative.NewImageRunner(options.Model, media, options.Middlewares...)
+	middlewares := append([]generative.Middleware{}, options.Middlewares...)
+	middlewares = append(middlewares, generative.NewImageMediaMiddleware(media))
+	runner := generative.NewRunner(options.Model, middlewares...)
 
 	imageTool, err := functool.New(functool.Config{
 		Name:        ToolNameImageGeneration,
@@ -127,10 +133,10 @@ func NewImageGenerationTool(media underlying.MediaStore, options *ImageOptions) 
 				"at most %d source images, got %d", maxToolSourceImages, len(input.SourceMedia))
 		}
 
-		request := &underlying.ImageRequest{Prompt: input.Prompt, AspectRatio: input.AspectRatio}
+		contents := underlying.MessageContents{underlying.NewTextContent(input.Prompt)}
 		for _, id := range input.SourceMedia {
-			// Loaded here rather than by the runner: it checks the id belongs to the user, and gives the media
-			// type.
+			// Loaded here rather than by the middleware: it checks the id belongs to the user, and gives the
+			// media type.
 			source, err := media.Load(ctx, id)
 			if err != nil {
 				return nil, fmt.Errorf("source image %s: %w", id, err)
@@ -140,24 +146,41 @@ func NewImageGenerationTool(media underlying.MediaStore, options *ImageOptions) 
 				return nil, fmt.Errorf("source image %s not found", id)
 			}
 
-			request.Images = append(request.Images, source)
+			contents = append(contents, source)
 		}
 
-		result, err := runner.Generate(ctx, request)
-		if err != nil {
-			return nil, err
+		request := &underlying.GenerateRequest{
+			Messages: []*underlying.Message{underlying.NewMessage(underlying.RoleUser, contents)},
+			ResponseFormat: []*underlying.ResponseFormat{{
+				Type:        underlying.ResponseFormatImage,
+				AspectRatio: input.AspectRatio,
+			}},
 		}
 
 		output := &ImageGenerationOutput{
 			Prompt: input.Prompt,
-			Images: make([]string, 0, len(result.Message.Contents)),
+			Images: make([]string, 0),
 		}
-		for _, content := range result.Message.Contents {
-			if reference, ok := content.(*underlying.MediaContent); ok {
-				id, _ := reference.MediaID()
-				output.Images = append(output.Images, id)
-				output.media = append(output.media, reference)
+		for chunk, err := range runner.Run(ctx, request) {
+			if err != nil {
+				return nil, err
 			}
+
+			if chunk.Type != underlying.ResponseChunkTypeFinal {
+				continue
+			}
+
+			for _, content := range chunk.Contents {
+				if reference, ok := content.(*underlying.MediaContent); ok {
+					id, _ := reference.MediaID()
+					output.Images = append(output.Images, id)
+					output.media = append(output.media, reference)
+				}
+			}
+		}
+
+		if len(output.Images) == 0 {
+			return nil, errors.New("the image model returned no image")
 		}
 
 		return output, nil
@@ -191,38 +214,38 @@ type ImageInput struct {
 	Quality underlying.ImageQuality
 }
 
-// newImageRunner builds the image model of the agent, nil for a text model.
-func newImageRunner(options *AgentOptions) *generative.ImageRunner {
-	if options.Generator.Catalog.Kind() != underlying.ModelKindImage {
-		return nil
-	}
-
-	return generative.NewImageRunner(options.Generator, options.Media, options.Middlewares...)
-}
-
 // RunImage runs an image turn: a single call of the image model, without tools, skills or compaction. The
 // conversation records the prompt and the source images as the user message, and the generated images as the
 // assistant message.
 func (a *Agent) RunImage(ctx context.Context, input *ImageInput) error {
-	if a.image == nil {
-		return errors.New("the agent runs a text model, use RunText")
-	}
-
-	request := &underlying.ImageRequest{
-		Prompt:      strings.TrimSpace(input.Prompt),
-		Images:      input.Images,
-		Mask:        input.Mask,
-		AspectRatio: input.AspectRatio,
-		Quality:     input.Quality,
-	}
-
+	sources := input.Images
 	// A follow-up without images refines the latest generated image; the user message keeps what the user sent.
-	if len(request.Images) == 0 && request.Mask == nil {
-		request.Images = generative.LatestGeneratedImage(a.contextManager.Messages)
+	if len(sources) == 0 && input.Mask == nil {
+		sources = generative.LatestGeneratedImage(a.contextManager.Messages)
 	}
 
-	if request.AspectRatio == "" && len(request.Images) == 0 {
-		request.AspectRatio = ImageAspectRatioSquare
+	aspectRatio := input.AspectRatio
+	if aspectRatio == "" && len(sources) == 0 {
+		aspectRatio = ImageAspectRatioSquare
+	}
+
+	requestContents := underlying.MessageContents{underlying.NewTextContent(strings.TrimSpace(input.Prompt))}
+	for _, source := range sources {
+		requestContents = append(requestContents, source)
+	}
+	if input.Mask != nil {
+		mask := *input.Mask
+		mask.Metadata = &underlying.MediaMetadata{ReferenceType: underlying.MediaReferenceMask}
+		requestContents = append(requestContents, &mask)
+	}
+
+	request := &underlying.GenerateRequest{
+		Messages: []*underlying.Message{underlying.NewMessage(underlying.RoleUser, requestContents)},
+		ResponseFormat: []*underlying.ResponseFormat{{
+			Type:        underlying.ResponseFormatImage,
+			AspectRatio: aspectRatio,
+			Quality:     input.Quality,
+		}},
 	}
 
 	contents := underlying.MessageContents{underlying.NewTextContent(input.Prompt)}
@@ -242,25 +265,39 @@ func (a *Agent) RunImage(ctx context.Context, input *ImageInput) error {
 	})
 }
 
-func (a *Agent) generateImage(ctx context.Context, request *underlying.ImageRequest) error {
+func (a *Agent) generateImage(ctx context.Context, request *underlying.GenerateRequest) error {
 	a.State.Iterations++
 	a.onEvent(ctx, event.SourceTypeAgent, event.EventIterationStart, a.State.Iterations)
 	a.onEvent(ctx, event.SourceTypeAgent, event.EventLLMStart, a.contextManager.Messages)
 
-	output, err := a.image.Generate(ctx, request)
-	if err != nil {
+	var assistant *underlying.Message
+	for chunk, err := range a.runner.Run(ctx, request) {
+		if err != nil {
+			a.onEvent(ctx, event.SourceTypeAgent, event.EventLLMError, err)
+			return err
+		}
+
+		switch chunk.Type {
+		case underlying.ResponseChunkTypeUsage:
+			usage, _ := chunk.Contents[0].(*underlying.UsageContent)
+			if usage != nil {
+				a.State.TokenUsage += usage.Total
+				a.onEvent(ctx, event.SourceTypeAgent, event.EventLLMUsage, usage)
+			}
+
+		case underlying.ResponseChunkTypeFinal:
+			assistant = a.State.onFinalChunk(chunk)
+		}
+	}
+
+	if assistant == nil {
+		err := errors.New("image generation ended without a final message")
 		a.onEvent(ctx, event.SourceTypeAgent, event.EventLLMError, err)
 		return err
 	}
 
-	// Like the text loop, the usage comes before the completion.
-	if output.Usage != nil {
-		a.State.TokenUsage += output.Usage.Total
-		a.onEvent(ctx, event.SourceTypeAgent, event.EventLLMUsage, output.Usage)
-	}
-
-	a.checkpoint(ctx, []*underlying.Message{output.Message})
-	a.onEvent(ctx, event.SourceTypeAgent, event.EventLLMComplete, output.Message)
+	a.checkpoint(ctx, []*underlying.Message{assistant})
+	a.onEvent(ctx, event.SourceTypeAgent, event.EventLLMComplete, assistant)
 	a.onEvent(ctx, event.SourceTypeAgent, event.EventIterationEnd, nil)
 	return nil
 }

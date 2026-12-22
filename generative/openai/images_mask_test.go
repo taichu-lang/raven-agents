@@ -44,7 +44,7 @@ func TestPrepareMaskedEdit(t *testing.T) {
 			underlying.MediaTypeImagePNG,
 			encodeTestImage(t, 32, 16, "png"),
 		)
-		req := &underlying.ImageRequest{Prompt: "p", Images: []*underlying.MediaContent{primary}, Mask: mask}
+		req := imageRequest("p", underlying.ResponseFormat{}, primary, masked(mask))
 		prepared, err := prepareMaskedEdit(req)
 		if err != nil {
 			t.Fatal(err)
@@ -60,28 +60,26 @@ func TestPrepareMaskedEdit(t *testing.T) {
 			underlying.MediaTypeImageJPG,
 			encodeTestImage(t, 32, 16, "jpeg"),
 		)
-		req := &underlying.ImageRequest{
-			Prompt: "p",
-			Images: []*underlying.MediaContent{primary, reference},
-			Mask:   mask,
-		}
+		req := imageRequest("p", underlying.ResponseFormat{}, primary, reference, masked(mask))
 		prepared, err := prepareMaskedEdit(req)
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		if prepared.Images[0].MediaType != underlying.MediaTypeImagePNG || req.Images[0] != primary {
+		sources, _ := prepared.Images()
+		reqSources, _ := req.Images()
+		if sources[0].MediaType != underlying.MediaTypeImagePNG || reqSources[0] != primary {
 			t.Fatalf(
 				"unexpected first image %s, or the caller's request was modified",
-				prepared.Images[0].MediaType,
+				sources[0].MediaType,
 			)
 		}
 
-		if _, err := png.DecodeConfig(bytes.NewReader(prepared.Images[0].Data)); err != nil {
+		if _, err := png.DecodeConfig(bytes.NewReader(sources[0].Data)); err != nil {
 			t.Fatalf("the first image is not a png: %v", err)
 		}
 
-		if len(prepared.Images) != 2 || prepared.Images[1] != reference {
+		if len(sources) != 2 || sources[1] != reference {
 			t.Fatal("the references were not kept")
 		}
 	})
@@ -91,7 +89,7 @@ func TestPrepareMaskedEdit(t *testing.T) {
 			underlying.MediaTypeImagePNG,
 			encodeTestImage(t, 16, 16, "png"),
 		)
-		req := &underlying.ImageRequest{Prompt: "p", Images: []*underlying.MediaContent{primary}, Mask: mask}
+		req := imageRequest("p", underlying.ResponseFormat{}, primary, masked(mask))
 		if _, err := prepareMaskedEdit(req); err == nil {
 			t.Fatal("expected an error for a mask of another size")
 		}
@@ -106,7 +104,7 @@ func TestPrepareMaskedEdit(t *testing.T) {
 			underlying.MediaTypeImagePNG,
 			encodeTestImage(t, 32, 16, "gray"),
 		)
-		req := &underlying.ImageRequest{Prompt: "p", Images: []*underlying.MediaContent{primary}, Mask: gray}
+		req := imageRequest("p", underlying.ResponseFormat{}, primary, masked(gray))
 		if _, err := prepareMaskedEdit(req); err == nil {
 			t.Fatal("expected an error for a mask without an alpha channel")
 		}

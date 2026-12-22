@@ -12,8 +12,8 @@ import (
 	"github.com/taichu-lang/raven-agents/generative/underlying"
 )
 
-// maxMaskPixels bounds the mask to decode, as a small png may expand to gigabytes. The api edits images of up to
-// about 2K, far below.
+// maxMaskPixels bounds the mask to decode, as a small png may expand to gigabytes. The api edits images of up
+// to about 2K, far below.
 const maxMaskPixels = 4096 * 4096
 
 // maskFrom converts the mask of a request, whose fully transparent pixels mark the region to edit, into the one

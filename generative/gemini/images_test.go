@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/taichu-lang/raven-agents/generative/underlying"
 	"google.golang.org/genai/interactions/models/interactions"
 )
@@ -40,17 +41,100 @@ func pngMedia(data []byte) *underlying.MediaContent {
 	return underlying.NewMediaContentFromData(underlying.MediaTypeImagePNG, data)
 }
 
-func TestGenImage(t *testing.T) {
-	provider, requests := testServer(t, "application/json", imageResponse)
+func testImageServer(t *testing.T, responses ...string) (*Provider, *[]map[string]any) {
+	t.Helper()
 
-	result, err := provider.GenImage(t.Context(), &underlying.ImageRequest{
-		Prompt:      "a cat",
+	provider, requests := testServer(t, "application/json", responses...)
+	provider.options.Catalog.Modalities = underlying.Modalities{
+		Input:  []string{"text", "image"},
+		Output: []string{"image"},
+	}
+	return provider, requests
+}
+
+func imageRequest(
+	prompt string,
+	format *underlying.ResponseFormat,
+	media ...*underlying.MediaContent,
+) *underlying.GenerateRequest {
+	contents := underlying.MessageContents{underlying.NewTextContent(prompt)}
+	for _, item := range media {
+		contents = append(contents, item)
+	}
+
+	options := underlying.ResponseFormat{Type: underlying.ResponseFormatImage}
+	if format != nil {
+		options = *format
+		options.Type = underlying.ResponseFormatImage
+	}
+
+	return &underlying.GenerateRequest{
+		Messages:       []*underlying.Message{underlying.NewMessage(underlying.RoleUser, contents)},
+		ResponseFormat: []*underlying.ResponseFormat{&options},
+	}
+}
+
+func masked(media *underlying.MediaContent) *underlying.MediaContent {
+	maskedMedia := *media
+	maskedMedia.Metadata = &underlying.MediaMetadata{ReferenceType: underlying.MediaReferenceMask}
+	return &maskedMedia
+}
+
+func runImage(
+	t *testing.T,
+	provider *Provider,
+	req *underlying.GenerateRequest,
+) (underlying.MessageContents, *underlying.UsageContent) {
+	t.Helper()
+
+	var contents underlying.MessageContents
+	var usage *underlying.UsageContent
+	var final bool
+	for chunk, err := range provider.Generate(t.Context(), req) {
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		switch chunk.Type {
+		case underlying.ResponseChunkTypeUsage:
+			usage, _ = chunk.Contents[0].(*underlying.UsageContent)
+		case underlying.ResponseChunkTypeFinal:
+			contents = chunk.Contents
+			final = true
+		}
+	}
+
+	if !final {
+		t.Fatal("the stream ended without a final chunk")
+	}
+
+	return contents, usage
+}
+
+func imageStreamError(
+	t *testing.T,
+	provider *Provider,
+	req *underlying.GenerateRequest,
+) error {
+	t.Helper()
+
+	var streamErr error
+	for _, err := range provider.Generate(t.Context(), req) {
+		if err != nil {
+			streamErr = err
+		}
+	}
+
+	return streamErr
+}
+
+func TestGenImage(t *testing.T) {
+	provider, requests := testImageServer(t, imageResponse)
+
+	contents, usage := runImage(t, provider, imageRequest("a cat", &underlying.ResponseFormat{
 		AspectRatio: "3:2",
 		Format:      underlying.ImageFormatJPEG,
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	}))
 
 	assertJSON(t, (*requests)[0], `{
 		"model":"gemini-4-argon","store":false,"stream":false,
@@ -59,12 +143,13 @@ func TestGenImage(t *testing.T) {
 	}`)
 
 	// The draft of the thought is not a result.
-	if len(result.Images) != 1 || string(result.Images[0].Data) != "final" ||
-		result.Images[0].MediaType != underlying.MediaTypeImageJPG {
-		t.Fatalf("unexpected images %+v", result.Images)
+	image, ok := contents[0].(*underlying.MediaContent)
+	if len(contents) != 1 || !ok || string(image.Data) != "final" ||
+		image.MediaType != underlying.MediaTypeImageJPG {
+		t.Fatalf("unexpected images %+v", contents)
 	}
 
-	assertJSON(t, result.Usage, `{
+	assertJSON(t, usage, `{
 		"type":"usage","input":7,"output":30,"reasoning":30,"image":{"output":1120},"total":1157
 	}`)
 }
@@ -72,28 +157,25 @@ func TestGenImage(t *testing.T) {
 func TestImageQualityTiers(t *testing.T) {
 	levels := []underlying.ReasoningOption{{Type: "effort", Values: []string{"none", "minimal", "high"}}}
 	tests := map[string]struct {
-		req       *underlying.ImageRequest
+		format    underlying.ResponseFormat
 		reasoning []underlying.ReasoningOption
 		wantSize  any
 		wantLevel any
 	}{
-		"default":         {&underlying.ImageRequest{}, levels, nil, nil},
-		"auto":            {&underlying.ImageRequest{Quality: "auto"}, levels, nil, nil},
-		"low":             {&underlying.ImageRequest{Quality: "low"}, levels, "1K", "minimal"},
-		"medium":          {&underlying.ImageRequest{Quality: "medium"}, levels, "2K", nil},
-		"high":            {&underlying.ImageRequest{Quality: "high"}, levels, "2K", "high"},
-		"explicit size":   {&underlying.ImageRequest{Quality: "low", Size: "4K"}, levels, "4K", "minimal"},
-		"level not known": {&underlying.ImageRequest{Quality: "low"}, nil, "1K", nil},
+		"default":         {underlying.ResponseFormat{}, levels, nil, nil},
+		"auto":            {underlying.ResponseFormat{Quality: "auto"}, levels, nil, nil},
+		"low":             {underlying.ResponseFormat{Quality: "low"}, levels, "1K", "minimal"},
+		"medium":          {underlying.ResponseFormat{Quality: "medium"}, levels, "2K", nil},
+		"high":            {underlying.ResponseFormat{Quality: "high"}, levels, "2K", "high"},
+		"explicit size":   {underlying.ResponseFormat{Quality: "low", Size: "4K"}, levels, "4K", "minimal"},
+		"level not known": {underlying.ResponseFormat{Quality: "low"}, nil, "1K", nil},
 	}
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			provider, requests := testServer(t, "application/json", imageResponse)
+			provider, requests := testImageServer(t, imageResponse)
 			provider.options.Catalog.ReasoningOptions = test.reasoning
-			test.req.Prompt = "a cat"
-			if _, err := provider.GenImage(t.Context(), test.req); err != nil {
-				t.Fatal(err)
-			}
+			runImage(t, provider, imageRequest("a cat", &test.format))
 
 			body := (*requests)[0]
 			format, _ := body["response_format"].(map[string]any)
@@ -150,50 +232,51 @@ func TestImageUsage(t *testing.T) {
 	}
 }
 
-func TestGenImageStream(t *testing.T) {
-	provider, _ := testServer(t, "application/json", imageResponse)
+func TestGenerateImageChunkOrder(t *testing.T) {
+	provider, _ := testImageServer(t, imageResponse)
 
-	stream, err := provider.GenImageStream(
+	var types []underlying.ResponseChunkType
+	var contents underlying.MessageContents
+	for chunk, err := range provider.Generate(
 		t.Context(),
-		&underlying.ImageRequest{Prompt: "a cat", PartialImages: 2},
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	chunks := make([]*underlying.ImageChunk, 0)
-	for chunk, err := range stream {
+		imageRequest("a cat", nil),
+	) {
 		if err != nil {
 			t.Fatal(err)
 		}
 
-		chunks = append(chunks, chunk)
+		types = append(types, chunk.Type)
+		if chunk.Type == underlying.ResponseChunkTypeFinal {
+			contents = chunk.Contents
+		}
 	}
 
-	if len(chunks) != 1 || chunks[0].Result == nil || len(chunks[0].Result.Images) != 1 {
-		t.Fatalf("want only the terminal chunk, got %+v", chunks)
+	want := []underlying.ResponseChunkType{
+		underlying.ResponseChunkTypeUsage,
+		underlying.ResponseChunkTypeFinal,
+	}
+	if !slices.Equal(types, want) {
+		t.Fatalf("chunk types = %v, want %v", types, want)
+	}
+
+	if len(contents) != 1 {
+		t.Fatalf("final contents = %+v", contents)
 	}
 }
 
 func TestMaskedEdit(t *testing.T) {
-	provider, requests := testServer(t, "application/json", imageResponse)
+	provider, requests := testImageServer(t, imageResponse)
 
 	canvas := image.NewNRGBA(image.Rect(0, 0, 3, 1))
 	canvas.Set(1, 0, color.NRGBA{A: 1})
 	canvas.Set(2, 0, color.NRGBA{A: 255})
 	source := encodePNG(t, canvas)
 
-	_, err := provider.GenImage(t.Context(), &underlying.ImageRequest{
-		Prompt: "a hat",
-		Images: []*underlying.MediaContent{
-			pngMedia(source),
-			underlying.NewMediaContentFromURI(underlying.MediaTypeImageJPG, "https://example.com/a.jpg"),
-		},
-		Mask: pngMedia(source),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	runImage(t, provider, imageRequest("a hat", nil,
+		pngMedia(source),
+		underlying.NewMediaContentFromURI(underlying.MediaTypeImageJPG, "https://example.com/a.jpg"),
+		masked(pngMedia(source)),
+	))
 
 	input := (*requests)[0]["input"].([]any)[0].(map[string]any)["content"].([]any)
 	mask, _ := input[1].(map[string]any)["data"].(string)
@@ -225,34 +308,30 @@ func TestMaskedEdit(t *testing.T) {
 }
 
 func TestInvalidImageRequests(t *testing.T) {
-	provider, requests := testServer(t, "application/json")
+	provider, requests := testImageServer(t)
 
 	transparent := pngMedia(encodePNG(t, image.NewNRGBA(image.Rect(0, 0, 2, 2))))
 	opaque := pngMedia(encodePNG(t, image.NewGray(image.Rect(0, 0, 2, 2))))
 	larger := pngMedia(encodePNG(t, image.NewGray(image.Rect(0, 0, 4, 2))))
 	reference := underlying.NewMediaReference("med_1", underlying.MediaTypeImagePNG, "")
+	tooMany := make([]*underlying.MediaContent, 0, maxSourceImages+1)
+	for range maxSourceImages + 1 {
+		tooMany = append(tooMany, transparent)
+	}
 
-	for name, req := range map[string]*underlying.ImageRequest{
-		"no prompt":      {},
-		"count":          {Prompt: "p", Count: 2},
-		"quality":        {Prompt: "p", Quality: "ultra"},
-		"moderation":     {Prompt: "p", Moderation: "low"},
-		"size":           {Prompt: "p", Size: underlying.ImageSizeSquare},
-		"lowercase size": {Prompt: "p", Size: "1k"},
-		"aspect ratio":   {Prompt: "p", AspectRatio: "7:5"},
-		"format":         {Prompt: "p", Format: underlying.ImageFormatWebP},
-		"unresolved":     {Prompt: "p", Images: []*underlying.MediaContent{reference}},
-		"too many": {
-			Prompt: "p", Images: slices.Repeat([]*underlying.MediaContent{transparent}, maxSourceImages+1),
-		},
-		"opaque mask": {
-			Prompt: "p", Images: []*underlying.MediaContent{opaque}, Mask: opaque,
-		},
-		"mask size": {
-			Prompt: "p", Images: []*underlying.MediaContent{larger}, Mask: transparent,
-		},
+	for name, req := range map[string]*underlying.GenerateRequest{
+		"no prompt":      imageRequest("", nil),
+		"quality":        imageRequest("p", &underlying.ResponseFormat{Quality: "ultra"}),
+		"size":           imageRequest("p", &underlying.ResponseFormat{Size: underlying.ImageSizeSquare}),
+		"lowercase size": imageRequest("p", &underlying.ResponseFormat{Size: "1k"}),
+		"aspect ratio":   imageRequest("p", &underlying.ResponseFormat{AspectRatio: "7:5"}),
+		"format":         imageRequest("p", &underlying.ResponseFormat{Format: underlying.ImageFormatWebP}),
+		"unresolved":     imageRequest("p", nil, reference),
+		"too many":       imageRequest("p", nil, tooMany...),
+		"opaque mask":    imageRequest("p", nil, opaque, masked(opaque)),
+		"mask size":      imageRequest("p", nil, larger, masked(transparent)),
 	} {
-		if _, err := provider.GenImage(t.Context(), req); err == nil {
+		if err := imageStreamError(t, provider, req); err == nil {
 			t.Errorf("%s: the request was accepted", name)
 		}
 	}
@@ -269,8 +348,8 @@ func TestImageFailures(t *testing.T) {
 		`{"status":"incomplete"}`: "incomplete",
 		`{"status":"failed","errors":[{"code":"internal","message":"boom"}]}`: "boom",
 	} {
-		provider, _ := testServer(t, "application/json", response)
-		_, err := provider.GenImage(t.Context(), &underlying.ImageRequest{Prompt: "p"})
+		provider, _ := testImageServer(t, response)
+		err := imageStreamError(t, provider, imageRequest("p", nil))
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("got error %v, want %q", err, want)
 		}
@@ -279,16 +358,65 @@ func TestImageFailures(t *testing.T) {
 
 // The image endpoint stands on its own: a provider may serve images without text.
 func TestImageEndpoint(t *testing.T) {
-	provider, requests := testServer(t, "application/json", imageResponse)
+	provider, requests := testImageServer(t, imageResponse)
 	options := *provider.options
 	options.ImageGenURL = options.ChatURL
 	options.ChatURL = "https://gw.example/v1/responses"
 
-	if _, err := NewProvider(&options).GenImage(t.Context(), &underlying.ImageRequest{Prompt: "p"}); err != nil {
-		t.Fatal(err)
-	}
+	runImage(t, NewProvider(&options), imageRequest("p", nil))
 
 	if len(*requests) != 1 {
 		t.Fatalf("got %d requests, want 1", len(*requests))
+	}
+}
+
+func TestGenerateDispatchesByModelKind(t *testing.T) {
+	t.Run("text model rejects image response format", func(t *testing.T) {
+		provider, _ := testServer(t, "application/json")
+
+		err := imageStreamError(t, provider, imageRequest("a cat", nil))
+		if err == nil || !strings.Contains(err.Error(), "text model does not support image response format") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+
+	t.Run("image model rejects text response format", func(t *testing.T) {
+		provider, _ := testImageServer(t)
+		request := &underlying.GenerateRequest{
+			Messages: []*underlying.Message{underlying.NewMessage(
+				underlying.RoleUser,
+				underlying.MessageContents{underlying.NewTextContent("a cat")},
+			)},
+			ResponseFormat: []*underlying.ResponseFormat{{
+				Type:   underlying.ResponseFormatText,
+				Schema: &jsonschema.Schema{},
+			}},
+		}
+
+		err := imageStreamError(t, provider, request)
+		if err == nil || !strings.Contains(err.Error(), "image model does not support text response format") {
+			t.Fatalf("unexpected error: %v", err)
+		}
+	})
+}
+
+func TestImageRequestWithoutResponseFormat(t *testing.T) {
+	provider, requests := testImageServer(t, imageResponse)
+	request := &underlying.GenerateRequest{
+		Messages: []*underlying.Message{underlying.NewMessage(
+			underlying.RoleUser,
+			underlying.MessageContents{underlying.NewTextContent("a cat")},
+		)},
+	}
+
+	runImage(t, provider, request)
+
+	if len(*requests) != 1 {
+		t.Fatalf("got %d requests, want 1", len(*requests))
+	}
+
+	format, ok := (*requests)[0]["response_format"].(map[string]any)
+	if !ok || format["type"] != "image" {
+		t.Fatalf("unexpected response format: %v", (*requests)[0]["response_format"])
 	}
 }

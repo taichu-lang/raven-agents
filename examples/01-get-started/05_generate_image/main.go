@@ -13,6 +13,11 @@ import (
 	"github.com/taichu-lang/raven-agents/generative/underlying"
 )
 
+type imageResult struct {
+	Contents underlying.MessageContents
+	Usage    *underlying.UsageContent
+}
+
 func main() {
 	agent.UseJsonLog(agent.WithLoggerLevel("debug"))
 
@@ -21,7 +26,13 @@ func main() {
 		ApiKey:       os.Getenv("OPENAI_APIKEY"),
 		ImageGenURL:  fmt.Sprintf("%s/v1/images/generations", os.Getenv("OPENAI_API")),
 		ImageEditURL: fmt.Sprintf("%s/v1/images/edits", os.Getenv("OPENAI_API")),
-		Catalog:      &underlying.Catalog{ID: "gpt-image-2.5-flare"},
+		Catalog: &underlying.Catalog{
+			ID: "gpt-image-2.5-flare",
+			Modalities: underlying.Modalities{
+				Input:  []string{"text", "image"},
+				Output: []string{"image"},
+			},
+		},
 	})
 
 	dir, err := os.MkdirTemp("", "raven-image-")
@@ -31,41 +42,51 @@ func main() {
 	}
 	defer slog.Info("images are kept in", "dir", dir)
 
-	// Text-to-image, streaming progressive previews while the image renders.
-	generated, err := generate(ctx, provider, dir, "generated.png", &underlying.ImageRequest{
-		Prompt:  "A red panda sipping tea on a mountain cliff at dawn",
-		Size:    underlying.ImageSizeSquare,
-		Quality: underlying.ImageQualityMedium,
-		Format:  underlying.ImageFormatPNG,
-	})
+	// Text-to-image.
+	generated, err := generate(
+		ctx,
+		provider,
+		dir,
+		"generated.png",
+		"A red panda sipping tea on a mountain cliff at dawn",
+		nil,
+		&underlying.ResponseFormat{
+			Type:    underlying.ResponseFormatImage,
+			Size:    underlying.ImageSizeSquare,
+			Quality: underlying.ImageQualityMedium,
+			Format:  underlying.ImageFormatPNG,
+		},
+	)
 	if err != nil {
 		slog.Error("generation failed", "err", err)
 		return
 	}
 
 	// Edit the generated image: source images travel as bytes in the request.
-	edited, err := generate(ctx, provider, dir, "edited.png", &underlying.ImageRequest{
-		Prompt: "Recolor the scene in a warm sunset palette",
-		Images: []*underlying.MediaContent{generated.Images[0]},
-		Size:   underlying.ImageSizeLandscape,
-	})
+	edited, err := generate(ctx, provider, dir, "edited.png", "Recolor the scene in a warm sunset palette",
+		generated.Contents, &underlying.ResponseFormat{
+			Type: underlying.ResponseFormatImage,
+			Size: underlying.ImageSizeLandscape,
+		})
 	if err != nil {
 		slog.Error("editing failed", "err", err)
 		return
 	}
 
-	// Feed the result back to a chat model as vision input: contents become input_image blocks inside a user
-	// message.
+	// Feed the result back to a chat model as vision input.
 	vision := generative.NewRunner(&underlying.ProviderOptions{
 		ApiKey:  os.Getenv("OPENAI_APIKEY"),
 		ChatURL: fmt.Sprintf("%s/v1/responses", os.Getenv("OPENAI_API")),
 		Catalog: &underlying.Catalog{ID: "gpt-6-astra"},
 	})
-	feedback := underlying.NewMessage(underlying.RoleUser, append(
-		underlying.MessageContents{underlying.NewTextContent("Describe the edited image in one sentence.")},
-		edited.Contents()...,
-	))
-	for chunk, err := range vision.Run(ctx, &underlying.GenerateRequest{Messages: []*underlying.Message{feedback}}) {
+	feedbackContents := underlying.MessageContents{
+		underlying.NewTextContent("Describe the edited image in one sentence."),
+	}
+	feedbackContents = append(feedbackContents, edited.Contents...)
+	feedback := underlying.NewMessage(underlying.RoleUser, feedbackContents)
+	for chunk, err := range vision.Run(ctx, &underlying.GenerateRequest{
+		Messages: []*underlying.Message{feedback},
+	}) {
 		if err != nil {
 			slog.Error("vision feedback failed", "err", err)
 			return
@@ -77,67 +98,57 @@ func main() {
 	}
 }
 
-// generate consumes the image stream, logs partial previews, saves the final image into dir/name and returns
-// the terminal result.
+// generate consumes the image stream, saves the first final image into dir/name and returns the result.
 func generate(
 	ctx context.Context,
 	provider *openai.Provider,
 	dir string,
 	name string,
-	req *underlying.ImageRequest,
-) (*underlying.ImageResult, error) {
-	result, err := provider.GenImage(ctx, req)
-	if err != nil {
-		return nil, err
+	prompt string,
+	sources underlying.MessageContents,
+	format *underlying.ResponseFormat,
+) (*imageResult, error) {
+	contents := underlying.MessageContents{underlying.NewTextContent(prompt)}
+	contents = append(contents, sources...)
+	request := &underlying.GenerateRequest{
+		Messages:       []*underlying.Message{underlying.NewMessage(underlying.RoleUser, contents)},
+		ResponseFormat: []*underlying.ResponseFormat{format},
 	}
 
-	if result == nil {
-		slog.Error("stream ended without a result", "request", name)
-		return nil, nil
-	}
-
-	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, result.Images[0].Data, 0o600); err != nil {
-		return nil, err
-	}
-
-	if result.Usage != nil {
-		slog.Info("image saved", "path", path, "usage", result.Usage.Total)
-	}
-
-	return result, nil
-}
-
-func generateStream(
-	ctx context.Context,
-	provider *openai.Provider,
-	dir string,
-	name string,
-	req *underlying.ImageRequest,
-) (*underlying.ImageResult, error) {
-	stream, err := provider.GenImageStream(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-
-	var result *underlying.ImageResult
-	for chunk, err := range stream {
+	var result *imageResult
+	for chunk, err := range provider.Generate(ctx, request) {
 		if err != nil {
 			return nil, err
 		}
 
-		if chunk.Result != nil {
-			result = chunk.Result
+		switch chunk.Type {
+		case underlying.ResponseChunkTypeUsage:
+			usage, _ := chunk.Contents[0].(*underlying.UsageContent)
+			if result == nil {
+				result = &imageResult{}
+			}
+			result.Usage = usage
+
+		case underlying.ResponseChunkTypeFinal:
+			if result == nil {
+				result = &imageResult{}
+			}
+			result.Contents = chunk.Contents
 		}
 	}
 
-	if result == nil {
+	if result == nil || len(result.Contents) == 0 {
 		slog.Error("stream ended without a result", "request", name)
 		return nil, nil
 	}
 
+	image, ok := result.Contents[0].(*underlying.MediaContent)
+	if !ok {
+		return nil, fmt.Errorf("unexpected result type %T", result.Contents[0])
+	}
+
 	path := filepath.Join(dir, name)
-	if err := os.WriteFile(path, result.Images[0].Data, 0o600); err != nil {
+	if err := os.WriteFile(path, image.Data, 0o600); err != nil {
 		return nil, err
 	}
 

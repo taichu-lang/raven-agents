@@ -218,9 +218,9 @@ type ToolResultContent struct {
 	Result     string `json:"result"`
 	IsError    bool   `json:"is_error,omitzero"`
 
-	// Media holds the media the tool produced, ex: the images of the image generation tool. Result stays the text
-	// the model reads; how the media reach the model is left to the media middleware, as most providers only
-	// accept text in tool results.
+	// Media holds the media the tool produced, ex: the images of the image generation tool. Result stays the
+	// text the model reads; how the media reach the model is left to the media middleware, as most providers
+	// only accept text in tool results.
 	Media []*MediaContent `json:"media,omitzero"`
 }
 
@@ -322,6 +322,26 @@ type MediaContent struct {
 	// URL is where a client loads a media library reference from. It is set on the copies presented to clients
 	// only, and never stored.
 	URL string `json:"url,omitzero"`
+
+	// Metadata tells how the model uses an input media; nil for a plain input, ex: an image to read, edit or
+	// take as a reference.
+	Metadata *MediaMetadata `json:"metadata,omitzero"`
+}
+
+// MediaReferenceType is the use of an input media other than a plain input.
+type MediaReferenceType string
+
+// MediaReferenceMask marks the mask of an image edit: it applies to the first source image.
+const MediaReferenceMask MediaReferenceType = "mask"
+
+// MediaMetadata describes how the model uses an input media.
+type MediaMetadata struct {
+	ReferenceType MediaReferenceType `json:"reference_type,omitzero"`
+}
+
+// IsMask reports whether the media is the mask of an image edit.
+func (m *MediaContent) IsMask() bool {
+	return m.Metadata != nil && m.Metadata.ReferenceType == MediaReferenceMask
 }
 
 // NewMediaReference references the media id of the media library.
@@ -699,7 +719,9 @@ var LogMarshalers = jsonv2.JoinMarshalers(
 func LogValue(value any, marshalers ...*jsonv2.Marshalers) slog.Value {
 	body, err := jsonv2.Marshal(
 		value,
-		jsonv2.WithMarshalers(jsonv2.JoinMarshalers(append([]*jsonv2.Marshalers{LogMarshalers}, marshalers...)...)),
+		jsonv2.WithMarshalers(
+			jsonv2.JoinMarshalers(append([]*jsonv2.Marshalers{LogMarshalers}, marshalers...)...),
+		),
 		jsontext.AllowInvalidUTF8(true),
 	)
 	if err != nil {

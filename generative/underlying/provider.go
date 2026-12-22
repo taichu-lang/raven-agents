@@ -75,19 +75,8 @@ func WithTextOutputFormat[Out any]() (string, *jsonschema.Schema) {
 	return t.Name(), schema
 }
 
-// ImageStream is the pull-based stream of image generation chunks, mirroring ResponseStream. The terminal chunk
-// always carries Result.
-type ImageStream = iter.Seq2[*ImageChunk, error]
-
-// Provider defines the full set of capabilities a model provider offers:
-// - GenText: input is text/image/file, output is text
-// - GenImageStream: input is text/image, output is image. Streaming
-// - GenImage: input is text/image, output is image. Non-streaming
-//
-// If a provider does not support a capability, it may implement it as e.g. panic("not implemented").
-// Callers should decide based on the model's catalog.
+// Provider defines the generation capability of a model provider. The provider instance is bound to one model
+// catalog, so Generate serves every output modality the model supports.
 type Provider interface {
-	GenText(ctx context.Context, input *GenerateRequest) ResponseStream
-	GenImageStream(ctx context.Context, req *ImageRequest) (ImageStream, error)
-	GenImage(ctx context.Context, req *ImageRequest) (*ImageResult, error)
+	Generate(ctx context.Context, input *GenerateRequest) ResponseStream
 }

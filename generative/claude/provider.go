@@ -64,7 +64,20 @@ func (p *Provider) maxTokens() int64 {
 	return defaultMaxTokens
 }
 
-func (p *Provider) GenText(ctx context.Context, input *underlying.GenerateRequest) underlying.ResponseStream {
+func (p *Provider) Generate(ctx context.Context, input *underlying.GenerateRequest) underlying.ResponseStream {
+	if input.GetImageResponseFormat() != nil {
+		return func(yield func(*underlying.ResponseChunk, error) bool) {
+			yield(nil, fmt.Errorf("claude: image generation: %w", errors.ErrUnsupported))
+		}
+	}
+
+	return p.generateText(ctx, input)
+}
+
+func (p *Provider) generateText(
+	ctx context.Context,
+	input *underlying.GenerateRequest,
+) underlying.ResponseStream {
 	return func(yield func(*underlying.ResponseChunk, error) bool) {
 		params, err := p.newMessageParams(input)
 		if err != nil {
@@ -128,18 +141,4 @@ func yieldFinal(message *anthropic.Message, yield func(*underlying.ResponseChunk
 	}
 
 	yield(finalChunk(message), nil)
-}
-
-func (p *Provider) GenImageStream(
-	_ context.Context,
-	_ *underlying.ImageRequest,
-) (underlying.ImageStream, error) {
-	return nil, fmt.Errorf("claude: image generation: %w", errors.ErrUnsupported)
-}
-
-func (p *Provider) GenImage(
-	_ context.Context,
-	_ *underlying.ImageRequest,
-) (*underlying.ImageResult, error) {
-	return nil, fmt.Errorf("claude: image generation: %w", errors.ErrUnsupported)
 }

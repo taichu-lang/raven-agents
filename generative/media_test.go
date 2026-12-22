@@ -188,31 +188,3 @@ func TestLatestGeneratedImage(t *testing.T) {
 		t.Fatalf("expected no image, got %+v", images)
 	}
 }
-
-// The request is checked and its references resolved before the image model is called.
-func TestImageRunnerGenerateRejects(t *testing.T) {
-	runner := &ImageRunner{media: memoryMedia{"med_a": []byte("a")}}
-	runner.entrypoint = runner.generate
-	tooMany := make([]*underlying.MediaContent, 0, MaxSourceImages+1)
-	for range MaxSourceImages + 1 {
-		tooMany = append(tooMany, reference("med_a"))
-	}
-
-	tests := map[string]*underlying.ImageRequest{
-		"too many sources":    {Prompt: "edit", Images: tooMany},
-		"mask without source": {Prompt: "edit", Mask: reference("med_a")},
-		"missing source":      {Prompt: "edit", Images: []*underlying.MediaContent{reference("med_gone")}},
-		"missing mask": {
-			Prompt: "edit",
-			Images: []*underlying.MediaContent{reference("med_a")},
-			Mask:   reference("med_gone"),
-		},
-	}
-	for name, request := range tests {
-		t.Run(name, func(t *testing.T) {
-			if _, err := runner.Generate(context.Background(), request); err == nil {
-				t.Fatal("expected an error")
-			}
-		})
-	}
-}

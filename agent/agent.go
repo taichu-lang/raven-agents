@@ -50,8 +50,7 @@ type AgentOptions struct {
 	WorkDir string
 
 	// Middlewares are appended to the default LLM middleware chain, so they wrap every LLM call of the agent,
-	// one per iteration. They run closest to the provider. The ones implementing generative.ImageMiddleware
-	// wrap the image generations too.
+	// one per iteration. They run closest to the provider.
 	Middlewares []generative.Middleware
 
 	// Compact configures context compaction; nil selects the defaults. Compaction stays disabled when a context
@@ -84,8 +83,7 @@ type Agent struct {
 	Store         Repository
 	Sandbox       sandbox.Sandbox
 
-	text           *generative.Runner
-	image          *generative.ImageRunner
+	runner         *generative.Runner
 	mq             event.Bus
 	contextManager *ContextManager
 	tracer         *TraceSubscriber
@@ -107,8 +105,7 @@ func New(mq event.Bus, tools *tool.ToolRegistry, options *AgentOptions) *Agent {
 		mq:           mq,
 		ToolRegistry: tools,
 		Hooks:        hook.NewRegistry(),
-		text:         newTextRunner(options),
-		image:        newImageRunner(options),
+		runner:       newRunner(options),
 	}
 	a.init(options)
 	return a
@@ -219,10 +216,6 @@ func (a *Agent) Shutdown(ctx context.Context) error {
 }
 
 func (a *Agent) RunText(ctx context.Context, input []*underlying.Message) error {
-	if a.text == nil {
-		return errors.New("the agent runs an image model, use RunImage")
-	}
-
 	messages, err := a.beforeUserInput(ctx, input)
 	if err != nil {
 		return err
@@ -380,7 +373,7 @@ func (a *Agent) iterate(
 	// The input is captured at the call site so that it includes the tool results just added by
 	// invokeToolCalls; consumers can rely on llm.start preceding the delta/usage/complete events.
 	a.onEvent(ctx, event.SourceTypeAgent, event.EventLLMStart, a.contextManager.Messages)
-	for chunk, err := range a.text.Run(ctx, &underlying.GenerateRequest{Messages: a.contextManager.Messages, Tools: tools, Stream: true}) {
+	for chunk, err := range a.runner.Run(ctx, &underlying.GenerateRequest{Messages: a.contextManager.Messages, Tools: tools, Stream: true}) {
 		if err != nil {
 			a.onEvent(ctx, event.SourceTypeAgent, event.EventLLMError, err)
 			return err

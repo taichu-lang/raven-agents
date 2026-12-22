@@ -41,7 +41,32 @@ func (p *Provider) modelID() string {
 	return p.options.Catalog.ID
 }
 
-func (p *Provider) GenText(ctx context.Context, input *underlying.GenerateRequest) underlying.ResponseStream {
+func (p *Provider) Generate(ctx context.Context, input *underlying.GenerateRequest) underlying.ResponseStream {
+	if p.options.Catalog.Kind() == underlying.ModelKindImage {
+		if input.GetTextResponseFormat() != nil {
+			return errorStream(errors.New("openai: image model does not support text response format"))
+		}
+
+		return p.generateImage(ctx, input)
+	}
+
+	if input.GetImageResponseFormat() != nil {
+		return errorStream(errors.New("openai: text model does not support image response format"))
+	}
+
+	return p.generateText(ctx, input)
+}
+
+func errorStream(err error) underlying.ResponseStream {
+	return func(yield func(*underlying.ResponseChunk, error) bool) {
+		yield(nil, err)
+	}
+}
+
+func (p *Provider) generateText(
+	ctx context.Context,
+	input *underlying.GenerateRequest,
+) underlying.ResponseStream {
 	return func(yield func(*underlying.ResponseChunk, error) bool) {
 		model := p.modelID()
 		params := p.newResponsesParams(model, input)

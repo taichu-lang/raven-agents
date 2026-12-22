@@ -2,7 +2,6 @@ package underlying
 
 import (
 	"bytes"
-	"context"
 	"encoding/base64"
 	"log/slog"
 	"strings"
@@ -69,79 +68,86 @@ func TestImageSourceDataURL(t *testing.T) {
 	}
 }
 
-func TestImageRequestValidate(t *testing.T) {
+func imageTestRequest(
+	prompt string,
+	format *ResponseFormat,
+	media ...*MediaContent,
+) *GenerateRequest {
+	contents := MessageContents{NewTextContent(prompt)}
+	for _, item := range media {
+		contents = append(contents, item)
+	}
+
+	req := &GenerateRequest{
+		Messages: []*Message{NewMessage(RoleUser, contents)},
+	}
+	if format != nil {
+		req.ResponseFormat = []*ResponseFormat{format}
+	}
+
+	return req
+}
+
+func maskMedia(media *MediaContent) *MediaContent {
+	masked := *media
+	masked.Metadata = &MediaMetadata{ReferenceType: MediaReferenceMask}
+	return &masked
+}
+
+func TestGenerateRequestValidateImage(t *testing.T) {
+	image := NewMediaContentFromData(MediaTypeImagePNG, []byte("img"))
+	mask := NewMediaContentFromData(MediaTypeImagePNG, []byte("mask"))
 
 	tests := []struct {
 		name    string
-		req     *ImageRequest
+		req     *GenerateRequest
 		wantErr string
 	}{
-		{name: "minimal generate", req: &ImageRequest{Prompt: "a cat"}},
+		{name: "minimal generate", req: imageTestRequest("a cat", nil)},
 		{
-			name:    "empty instructions",
-			req:     &ImageRequest{},
+			name:    "empty prompt",
+			req:     &GenerateRequest{},
 			wantErr: "image request: prompt is required",
 		},
 		{
-			name: "transparent with jpeg",
-			req: &ImageRequest{
-				Prompt:     "a cat",
-				Background: ImageBackgroundTransparent,
-				Format:     ImageFormatJPEG,
-			},
-			wantErr: "transparent background requires png or webp",
-		},
-		{
-			name: "transparent with png",
-			req: &ImageRequest{
-				Prompt:     "a cat",
-				Background: ImageBackgroundTransparent,
-				Format:     ImageFormatPNG,
-			},
-		},
-		{
-			name:    "size and aspect ratio",
-			req:     &ImageRequest{Prompt: "a cat", Size: ImageSizeSquare, AspectRatio: "1:1"},
+			name: "size and aspect ratio",
+			req: imageTestRequest("a cat", &ResponseFormat{
+				Type: ResponseFormatImage, Size: ImageSizeSquare, AspectRatio: "1:1",
+			}),
 			wantErr: "mutually exclusive",
 		},
 		{
-			name:    "unknown quality",
-			req:     &ImageRequest{Prompt: "a cat", Quality: "ultra"},
+			name: "unknown quality",
+			req: imageTestRequest("a cat", &ResponseFormat{
+				Type: ResponseFormatImage, Quality: "ultra",
+			}),
 			wantErr: "quality must be",
 		},
 		{
-			name: "invalid source image",
-			req: &ImageRequest{
-				Prompt: "a cat",
-				Images: []*MediaContent{{MediaType: MediaTypeImagePNG}},
-			},
-			wantErr: "images[0]",
+			name:    "invalid source image",
+			req:     imageTestRequest("a cat", nil, &MediaContent{MediaType: MediaTypeImagePNG}),
+			wantErr: "one of data or uri is required",
 		},
 		{
-			name: "mask without images",
-			req: &ImageRequest{
-				Prompt: "a cat",
-				Mask:   NewMediaContentFromData(MediaTypeImagePNG, []byte("m")),
-			},
+			name:    "mask without images",
+			req:     imageTestRequest("a cat", nil, maskMedia(mask)),
 			wantErr: "mask requires at least one source image",
 		},
 		{
 			name: "full edit",
-			req: &ImageRequest{
-				Prompt:        "replace the sky",
-				Images:        []*MediaContent{NewMediaContentFromData(MediaTypeImagePNG, []byte("img"))},
-				Mask:          NewMediaContentFromData(MediaTypeImagePNG, []byte("mask")),
-				Size:          ImageSizeSquare,
-				Count:         2,
-				Format:        ImageFormatWebP,
-				PartialImages: 2,
-			},
+			req: imageTestRequest("replace the sky", &ResponseFormat{
+				Type:        ResponseFormatImage,
+				Size:        ImageSizeSquare,
+				Quality:     ImageQualityHigh,
+				Format:      ImageFormatWebP,
+				AspectRatio: "",
+			}, image, maskMedia(mask)),
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := tt.req.Validate()
+			err := tt.req.ValidateImage()
 			if tt.wantErr == "" {
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)
@@ -156,28 +162,33 @@ func TestImageRequestValidate(t *testing.T) {
 	}
 }
 
-func TestImageResultContents(t *testing.T) {
-	result := &ImageResult{Images: []*MediaContent{
-		NewMediaContentFromData(MediaTypeImagePNG, []byte("png")),
-		NewMediaContentFromURI(MediaTypeImageJPG, "https://example.com/a.jpg"),
-	}}
+func TestGenerateRequestImageAccessors(t *testing.T) {
+	source := NewMediaContentFromData(MediaTypeImagePNG, []byte("img"))
+	mask := maskMedia(NewMediaContentFromData(MediaTypeImagePNG, []byte("mask")))
+	req := imageTestRequest("a cat", &ResponseFormat{Type: ResponseFormatImage}, source, mask)
 
-	contents := result.Contents()
-	if len(contents) != 2 {
-		t.Fatalf("expected 2 contents, got %d", len(contents))
+	if req.ImagePrompt() != "a cat" {
+		t.Fatalf("prompt = %q", req.ImagePrompt())
 	}
 
-	if data, ok := contents[0].(*MediaContent); !ok || string(data.Data) != "png" {
-		t.Fatalf("unexpected data content: %+v", contents[0])
+	sources, got := req.Images()
+	if len(sources) != 1 || sources[0] != source {
+		t.Fatalf("sources = %+v", sources)
 	}
 
-	if uri, ok := contents[1].(*MediaContent); !ok || uri.URI != "https://example.com/a.jpg" {
-		t.Fatalf("unexpected uri content: %+v", contents[1])
+	if got != mask {
+		t.Fatalf("mask = %+v", got)
 	}
 
-	empty := (&ImageResult{}).Contents()
-	if empty == nil || len(empty) != 0 {
-		t.Fatalf("expected non-nil empty contents, got %#v", empty)
+	multiTurn := &GenerateRequest{
+		Messages: []*Message{
+			NewMessage(RoleUser, MessageContents{NewTextContent("first")}),
+			NewMessage(RoleAssistant, MessageContents{NewTextContent("answer")}),
+			NewMessage(RoleUser, MessageContents{NewTextContent("second")}),
+		},
+	}
+	if got := multiTurn.ImagePrompt(); got != "second" {
+		t.Fatalf("prompt of multi-turn request = %q", got)
 	}
 }
 
@@ -188,6 +199,7 @@ func TestLogValueHidesMediaBytes(t *testing.T) {
 	toolResult := NewToolResultContent("call_1", "image_generation", "done", false)
 	toolResult.Media = []*MediaContent{media}
 	message := NewMessage(RoleTool, MessageContents{toolResult, media})
+	request := imageTestRequest("a cat", &ResponseFormat{Type: ResponseFormatImage}, media)
 
 	tests := []struct {
 		name  string
@@ -198,11 +210,7 @@ func TestLogValueHidesMediaBytes(t *testing.T) {
 		{name: "contents", value: message.Contents},
 		{name: "message", value: message},
 		{name: "response chunk", value: &ResponseChunk{Message: *message}},
-		{name: "image request", value: &ImageRequest{Prompt: "a cat", Images: []*MediaContent{media}}},
-		{name: "image request mask", value: &ImageRequest{Prompt: "a cat", Mask: media}},
-		{name: "image result", value: &ImageResult{Images: []*MediaContent{media}}},
-		{name: "partial image chunk", value: &ImageChunk{PartialImage: media}},
-		{name: "final image chunk", value: &ImageChunk{Result: &ImageResult{Images: []*MediaContent{media}}}},
+		{name: "generate request", value: request},
 		{name: "wrapped messages", value: LogValue([]*Message{message})},
 	}
 
@@ -238,15 +246,4 @@ func TestLogValueHidesEncryptedReasoning(t *testing.T) {
 	if strings.Contains(record, "c2VjcmV0") || !strings.Contains(record, LogTagEncryptedThinking) {
 		t.Fatalf("unexpected record: %s", record)
 	}
-}
-
-type stubImageGenerator struct {
-	stream ImageStream
-}
-
-func (s *stubImageGenerator) GenerateImageStream(
-	_ context.Context,
-	_ *ImageRequest,
-) (ImageStream, error) {
-	return s.stream, nil
 }

@@ -16,17 +16,6 @@ type Middleware interface {
 	Run(next RunFunc, ctx context.Context, input *underlying.GenerateRequest) underlying.ResponseStream
 }
 
-// ImageRunFunc is the entrypoint of one image generation, from resolving the source images to saving the
-// results.
-type ImageRunFunc = func(ctx context.Context, request *underlying.ImageRequest) (*ImageOutput, error)
-
-// ImageMiddleware is a Middleware that also wraps the image generations. The image runner skips the middlewares
-// that do not implement it, as they only concern the text calls.
-type ImageMiddleware interface {
-	Middleware
-	RunImage(next ImageRunFunc, ctx context.Context, request *underlying.ImageRequest) (*ImageOutput, error)
-}
-
 type middlewareRunner struct {
 	Middleware
 	next RunFunc
@@ -51,24 +40,6 @@ func compileRunChain(entry RunFunc, middlewares []Middleware) RunFunc {
 		}
 
 		entry = middlewareRunner{Middleware: m, next: entry}.Run
-	}
-
-	return entry
-}
-
-// compileImageChain builds the chain of the middlewares that wrap image generations; the first one is the
-// outermost, as in compileRunChain.
-func compileImageChain(entry ImageRunFunc, middlewares []Middleware) ImageRunFunc {
-	for _, m := range slices.Backward(middlewares) {
-		wrapper, ok := m.(ImageMiddleware)
-		if !ok {
-			continue
-		}
-
-		next := entry
-		entry = func(ctx context.Context, request *underlying.ImageRequest) (*ImageOutput, error) {
-			return wrapper.RunImage(next, ctx, request)
-		}
 	}
 
 	return entry

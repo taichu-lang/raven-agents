@@ -12,126 +12,158 @@ import (
 // MaxSourceImages bounds the source images of one image request.
 const MaxSourceImages = 6
 
-// ImageRunner calls an image model: unlike the text runner, it takes the image request itself rather than a
-// conversation, as an image generation is a single call without tools.
-type ImageRunner struct {
-	logger     *slog.Logger
-	underlying underlying.Provider
-	media      underlying.MediaStore
-
-	// entrypoint combines all the middlewares.
-	entrypoint ImageRunFunc
-}
-
-// ImageOutput is the outcome of one image generation: the assistant message carrying the references of the
-// saved images, and the usage when the provider reports it.
-type ImageOutput struct {
-	Message *underlying.Message
-	Usage   *underlying.UsageContent
-}
-
-// NewImageRunner builds the runner of the image model; the generated images are saved into the media store. Only
-// the middlewares that implement ImageMiddleware wrap the generations.
-func NewImageRunner(
-	options *underlying.ProviderOptions,
-	store underlying.MediaStore,
-	middlewares ...Middleware,
-) *ImageRunner {
-	a := &ImageRunner{
-		logger:     slog.Default().With("runner", "image"),
-		underlying: NewProvider(options),
-		media:      store,
-	}
-	a.entrypoint = compileImageChain(a.generate, middlewares)
-
-	return a
-}
-
-// Generate resolves the media library references of the request, calls the image model and saves the images
-// it returns. The mask, if any, applies to the first image. The middlewares wrap all of it, so they see a
+// ImageMediaMiddleware wraps one image generation or edit: it validates the image request, resolves the
+// source images and the mask through the media library, and saves the generated images back into the media
+// library as references. It runs closest to the provider, so the outer middlewares (ex: metering) see a
 // success only when the images are saved.
-func (a *ImageRunner) Generate(ctx context.Context, request *underlying.ImageRequest) (*ImageOutput, error) {
-	return a.entrypoint(ctx, request)
+type ImageMediaMiddleware struct {
+	media    underlying.MediaStore
+	resolver *MediaResolver
+	logger   *slog.Logger
 }
 
-func (a *ImageRunner) generate(ctx context.Context, request *underlying.ImageRequest) (*ImageOutput, error) {
-	if len(request.Images) > MaxSourceImages {
-		return nil, fmt.Errorf("at most %d source images, got %d", MaxSourceImages, len(request.Images))
+// NewImageMediaMiddleware builds the image media middleware backed by store.
+func NewImageMediaMiddleware(store underlying.MediaStore) *ImageMediaMiddleware {
+	return &ImageMediaMiddleware{
+		media:    store,
+		resolver: NewMediaResolver(store),
+		logger:   slog.With("middleware", "image_media"),
 	}
+}
 
-	if request.Mask != nil && len(request.Images) == 0 {
-		return nil, errors.New("a mask needs a source image")
-	}
-
-	resolved := *request
-	resolved.Images = make([]*underlying.MediaContent, 0, len(request.Images))
-	for _, source := range request.Images {
-		image, err := a.resolveMedia(ctx, source)
-		if err != nil {
-			return nil, fmt.Errorf("source image: %w", err)
+func (m *ImageMediaMiddleware) Run(
+	next RunFunc,
+	ctx context.Context,
+	input *underlying.GenerateRequest,
+) underlying.ResponseStream {
+	return func(yield func(*underlying.ResponseChunk, error) bool) {
+		if err := m.prepare(ctx, input); err != nil {
+			yield(nil, err)
+			return
 		}
 
-		resolved.Images = append(resolved.Images, image)
-	}
+		prompt := input.ImagePrompt()
+		usages := make([]*underlying.ResponseChunk, 0, 1)
+		for chunk, err := range next(ctx, input) {
+			if err != nil {
+				yield(nil, err)
+				return
+			}
 
-	if request.Mask != nil {
-		mask, err := a.resolveMedia(ctx, request.Mask)
-		if err != nil {
-			return nil, fmt.Errorf("mask: %w", err)
+			if chunk == nil {
+				continue
+			}
+
+			switch chunk.Type {
+			case underlying.ResponseChunkTypeUsage:
+				// Hold the usage until the images are saved, so a failed save is not billed.
+				usages = append(usages, chunk)
+
+			case underlying.ResponseChunkTypeFinal:
+				saved, err := m.save(ctx, prompt, chunk)
+				if err != nil {
+					yield(nil, err)
+					return
+				}
+
+				for _, usage := range usages {
+					if !yield(usage, nil) {
+						return
+					}
+				}
+				usages = usages[:0]
+
+				if !yield(saved, nil) {
+					return
+				}
+
+			default:
+				if !yield(chunk, nil) {
+					return
+				}
+			}
 		}
+	}
+}
 
-		resolved.Mask = mask
+// prepare validates the request and replaces the media library references of the source images and the mask
+// with their bytes.
+func (m *ImageMediaMiddleware) prepare(ctx context.Context, input *underlying.GenerateRequest) error {
+	if err := input.ValidateImage(); err != nil {
+		return err
 	}
 
-	result, err := a.underlying.GenImage(ctx, &resolved)
-	if err != nil {
-		return nil, err
+	sources, _ := input.Images()
+	if len(sources) > MaxSourceImages {
+		return fmt.Errorf("at most %d source images, got %d", MaxSourceImages, len(sources))
 	}
 
-	message := underlying.NewMessage(underlying.RoleAssistant, make(underlying.MessageContents, 0))
-	for _, image := range result.Images {
-		if len(image.Data) == 0 {
-			// TODO(Leo): download url-oriented results into the media library.
-			a.logger.Warn("skip an image returned by url", "uri", image.URI)
+	for _, message := range input.Messages {
+		if message == nil || message.Role != underlying.RoleUser {
 			continue
 		}
 
-		reference, err := a.media.Save(ctx, image, &underlying.MediaMeta{
-			Prompt:    request.Prompt,
-			MessageID: message.ID,
+		for i, content := range message.Contents {
+			media, ok := content.(*underlying.MediaContent)
+			if !ok || media == nil {
+				continue
+			}
+
+			resolved, err := m.resolver.Resolve(ctx, media)
+			if err != nil {
+				if media.IsMask() {
+					return fmt.Errorf("mask: %w", err)
+				}
+
+				return fmt.Errorf("source image: %w", err)
+			}
+
+			message.Contents[i] = resolved
+		}
+	}
+
+	return nil
+}
+
+// save stores the generated images into the media library and replaces their bytes with references. A result
+// returned by url is skipped until it can be downloaded.
+func (m *ImageMediaMiddleware) save(
+	ctx context.Context,
+	prompt string,
+	chunk *underlying.ResponseChunk,
+) (*underlying.ResponseChunk, error) {
+	if m.media == nil {
+		return nil, errors.New("media store is not configured")
+	}
+
+	contents := make(underlying.MessageContents, 0, len(chunk.Contents))
+	for _, content := range chunk.Contents {
+		image, ok := content.(*underlying.MediaContent)
+		if !ok || image == nil {
+			continue
+		}
+
+		if len(image.Data) == 0 {
+			m.logger.Warn("skip an image returned by url", "uri", image.URI)
+			continue
+		}
+
+		reference, err := m.media.Save(ctx, image, &underlying.MediaMeta{
+			Prompt:    prompt,
+			MessageID: chunk.ID,
 		})
 		if err != nil {
 			return nil, fmt.Errorf("save generated image: %w", err)
 		}
 
-		message.Contents = append(message.Contents, reference)
+		contents = append(contents, reference)
 	}
 
-	if len(message.Contents) == 0 {
+	if len(contents) == 0 {
 		return nil, errors.New("the image model returned no image")
 	}
 
-	return &ImageOutput{Message: message, Usage: result.Usage}, nil
-}
-
-// resolveMedia loads a media library reference into bytes; inline media are returned as is.
-func (a *ImageRunner) resolveMedia(
-	ctx context.Context,
-	media *underlying.MediaContent,
-) (*underlying.MediaContent, error) {
-	id, ok := media.MediaID()
-	if !ok {
-		return media, nil
-	}
-
-	image, err := a.media.Load(ctx, id)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", id, err)
-	}
-
-	if image == nil {
-		return nil, fmt.Errorf("%s not found", id)
-	}
-
-	return image, nil
+	saved := *chunk
+	saved.Contents = contents
+	return &saved, nil
 }

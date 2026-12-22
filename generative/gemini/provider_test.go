@@ -140,7 +140,7 @@ func TestStreamThoughtTextAndToolCall(t *testing.T) {
 
 	chunks := collect(
 		t,
-		provider.GenText(
+		provider.Generate(
 			t.Context(),
 			&underlying.GenerateRequest{Messages: []*underlying.Message{userMessage("hi")}},
 		),
@@ -179,9 +179,12 @@ func TestStreamContinuation(t *testing.T) {
 
 	chunks := collect(
 		t,
-		provider.GenText(
+		provider.Generate(
 			t.Context(),
-			&underlying.GenerateRequest{Messages: []*underlying.Message{userMessage("hi")}},
+			&underlying.GenerateRequest{
+				Messages: []*underlying.Message{userMessage("hi")},
+				Stream:   true,
+			},
 		),
 	)
 	if len(*requests) != 2 || (*requests)[1]["continuation_token"] != "next" {
@@ -203,7 +206,7 @@ func TestNonStreaming(t *testing.T) {
 
 	chunks := collect(
 		t,
-		provider.GenText(
+		provider.Generate(
 			t.Context(),
 			&underlying.GenerateRequest{Messages: []*underlying.Message{userMessage("hi")}},
 		),
@@ -228,7 +231,7 @@ func TestStreamFailures(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			provider, _ := testServer(t, "text/event-stream", events)
 			var failure error
-			for _, err := range provider.GenText(t.Context(), &underlying.GenerateRequest{Messages: []*underlying.Message{userMessage("hi")}, Stream: true}) {
+			for _, err := range provider.Generate(t.Context(), &underlying.GenerateRequest{Messages: []*underlying.Message{userMessage("hi")}, Stream: true}) {
 				failure = err
 			}
 
@@ -278,7 +281,7 @@ func TestRequestBody(t *testing.T) {
 
 	collect(
 		t,
-		provider.GenText(
+		provider.Generate(
 			t.Context(),
 			&underlying.GenerateRequest{
 				Messages: messages,

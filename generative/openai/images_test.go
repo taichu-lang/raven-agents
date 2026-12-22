@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -14,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/taichu-lang/raven-agents/generative/underlying"
 )
 
@@ -21,75 +21,108 @@ func newImageTestProvider(endpoint string) *Provider {
 	return &Provider{
 		options: &underlying.ProviderOptions{
 			ImageGenURL: endpoint,
-			Catalog:     &underlying.Catalog{ID: "gpt-image-2"},
+			Catalog: &underlying.Catalog{
+				ID:         "gpt-image-2",
+				Modalities: underlying.Modalities{Output: []string{"image"}},
+			},
 		},
 		logger: slog.Default().With("llm", "openai"),
 	}
 }
 
+func imageRequest(
+	prompt string,
+	format underlying.ResponseFormat,
+	media ...*underlying.MediaContent,
+) *underlying.GenerateRequest {
+	contents := underlying.MessageContents{underlying.NewTextContent(prompt)}
+	for _, item := range media {
+		contents = append(contents, item)
+	}
+
+	if format.Type == "" {
+		format.Type = underlying.ResponseFormatImage
+	}
+
+	return &underlying.GenerateRequest{
+		Messages:       []*underlying.Message{underlying.NewMessage(underlying.RoleUser, contents)},
+		ResponseFormat: []*underlying.ResponseFormat{&format},
+	}
+}
+
+func masked(media *underlying.MediaContent) *underlying.MediaContent {
+	maskedMedia := *media
+	maskedMedia.Metadata = &underlying.MediaMetadata{ReferenceType: underlying.MediaReferenceMask}
+	return &maskedMedia
+}
+
 func TestResolveImageRequest(t *testing.T) {
+	png := underlying.NewMediaContentFromData(underlying.MediaTypeImagePNG, []byte("img"))
+	jpg := underlying.NewMediaContentFromData(underlying.MediaTypeImageJPG, []byte("img"))
+
 	tests := []struct {
 		name    string
-		req     *underlying.ImageRequest
+		req     *underlying.GenerateRequest
 		want    string
 		wantErr string
 	}{
-		{name: "bare generate", req: &underlying.ImageRequest{Prompt: "a cat"}, want: ""},
+		{name: "bare generate", req: imageRequest("a cat", underlying.ResponseFormat{}), want: ""},
 		{
 			name: "size auto",
-			req:  &underlying.ImageRequest{Prompt: "a cat", Size: underlying.ImageSizeAuto},
+			req: imageRequest("a cat", underlying.ResponseFormat{
+				Size: underlying.ImageSizeAuto,
+			}),
 			want: underlying.ImageSizeAuto,
 		},
 		{
 			name: "free form size",
-			req:  &underlying.ImageRequest{Prompt: "a cat", Size: "2048x2048"},
+			req: imageRequest("a cat", underlying.ResponseFormat{
+				Size: "2048x2048",
+			}),
 			want: "2048x2048",
 		},
 		{
-			name:    "invalid size",
-			req:     &underlying.ImageRequest{Prompt: "a cat", Size: "huge"},
+			name: "invalid size",
+			req: imageRequest("a cat", underlying.ResponseFormat{
+				Size: "huge",
+			}),
 			wantErr: "must be \"auto\" or \"WxH\"",
 		},
 		{
 			name: "aspect ratio maps to square",
-			req:  &underlying.ImageRequest{Prompt: "a cat", AspectRatio: "1:1"},
+			req: imageRequest("a cat", underlying.ResponseFormat{
+				AspectRatio: "1:1",
+			}),
 			want: underlying.ImageSizeSquare,
 		},
 		{
 			name: "aspect ratio maps to landscape",
-			req:  &underlying.ImageRequest{Prompt: "a cat", AspectRatio: "3:2"},
+			req: imageRequest("a cat", underlying.ResponseFormat{
+				AspectRatio: "3:2",
+			}),
 			want: underlying.ImageSizeLandscape,
 		},
 		{
-			name:    "unsupported aspect ratio",
-			req:     &underlying.ImageRequest{Prompt: "a cat", AspectRatio: "21:9"},
+			name: "unsupported aspect ratio",
+			req: imageRequest("a cat", underlying.ResponseFormat{
+				AspectRatio: "21:9",
+			}),
 			wantErr: "unsupported aspect ratio",
 		},
 		{
-			name:    "count too large",
-			req:     &underlying.ImageRequest{Prompt: "a cat", Count: 11},
-			wantErr: "between 0 and 10",
-		},
-		{
 			name: "too many source images",
-			req: func() *underlying.ImageRequest {
+			req: func() *underlying.GenerateRequest {
 				images := make([]*underlying.MediaContent, 17)
 				for i := range images {
-					images[i] = underlying.NewMediaContentFromData(underlying.MediaTypeImagePNG, []byte("img"))
+					images[i] = png
 				}
-				return &underlying.ImageRequest{Prompt: "edit", Images: images}
+				return imageRequest("edit", underlying.ResponseFormat{}, images...)
 			}(),
 			wantErr: "at most 16 source images",
 		},
 		{
-			name: "mask must be png",
-			req: &underlying.ImageRequest{
-				Prompt: "edit",
-				Images: []*underlying.MediaContent{
-					underlying.NewMediaContentFromData(underlying.MediaTypeImageJPG, []byte("img")),
-				},
-				Mask: underlying.NewMediaContentFromData(underlying.MediaTypeImageJPG, []byte("mask")),
-			},
+			name:    "mask must be png",
+			req:     imageRequest("edit", underlying.ResponseFormat{}, jpg, masked(jpg)),
 			wantErr: "mask must be a png image",
 		},
 	}
@@ -142,16 +175,16 @@ func TestImageQualityTiers(t *testing.T) {
 		t.Run(fmt.Sprintf("%s %s %s%s", tt.model, tt.quality, tt.size, tt.ratio), func(t *testing.T) {
 			p := newImageTestProvider("")
 			p.options.Catalog.ID = tt.model
-			req := &underlying.ImageRequest{
-				Prompt: "a cat", Quality: tt.quality, Size: tt.size, AspectRatio: tt.ratio,
-			}
+			req := imageRequest("a cat", underlying.ResponseFormat{
+				Quality: tt.quality, Size: tt.size, AspectRatio: tt.ratio,
+			})
 
 			size, err := resolveImageRequest(req, tt.model)
 			if err != nil {
 				t.Fatal(err)
 			}
 
-			body, _, err := p.buildImageRequestBody(req, size, false)
+			body, _, err := p.buildImageRequestBody(req, size)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -191,14 +224,11 @@ func TestImageSizes(t *testing.T) {
 func TestBuildImageEditBody(t *testing.T) {
 	p := newImageTestProvider("https://api.openai.com/v1/responses")
 
-	body, edit, err := p.buildImageRequestBody(&underlying.ImageRequest{
-		Prompt: "replace the sky",
-		Images: []*underlying.MediaContent{
-			underlying.NewMediaContentFromData(underlying.MediaTypeImagePNG, []byte("img")),
-		},
-		Mask: underlying.NewMediaContentFromData(underlying.MediaTypeImagePNG, []byte("mask")),
+	source := underlying.NewMediaContentFromData(underlying.MediaTypeImagePNG, []byte("img"))
+	mask := underlying.NewMediaContentFromData(underlying.MediaTypeImagePNG, []byte("mask"))
+	body, edit, err := p.buildImageRequestBody(imageRequest("replace the sky", underlying.ResponseFormat{
 		Size: underlying.ImageSizeSquare,
-	}, underlying.ImageSizeSquare, true)
+	}, source, masked(mask)), underlying.ImageSizeSquare)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +263,7 @@ func TestBuildImageEditBody(t *testing.T) {
 		}
 	}
 
-	assertBodyValue(t, decoded, "stream", true)
+	assertBodyValue(t, decoded, "stream", false)
 }
 
 func assertBodyValue(t *testing.T, body map[string]any, key string, want any) {
@@ -241,78 +271,6 @@ func assertBodyValue(t *testing.T, body map[string]any, key string, want any) {
 	if got, ok := body[key]; !ok || got != want {
 		t.Fatalf("expected body[%q] = %v, got %v (body: %v)", key, want, got, body)
 	}
-}
-
-func sseResponse(frames ...string) *http.Response {
-	return &http.Response{
-		Body: io.NopCloser(strings.NewReader(strings.Join(frames, "\n\n") + "\n\n")),
-	}
-}
-
-func collectChunks(t *testing.T, stream underlying.ImageStream) []*underlying.ImageChunk {
-	t.Helper()
-	chunks := make([]*underlying.ImageChunk, 0)
-	for chunk, err := range stream {
-		if err != nil {
-			t.Fatal(err)
-		}
-		chunks = append(chunks, chunk)
-	}
-
-	return chunks
-}
-
-func TestGenerationsStreamEvents(t *testing.T) {
-	p := newImageTestProvider("https://api.openai.com/v1/responses")
-	resp := sseResponse(
-		`data: {"type":"image_generation.partial_image","b64_json":"cGFydGlhbA==","partial_image_index":0,"output_format":"png"}`,
-		`data: {"type":"image_generation.completed","b64_json":"ZmluYWw=","output_format":"png","usage":{"input_tokens":10,"input_tokens_details":{"image_tokens":0,"text_tokens":10},"output_tokens":20,"total_tokens":30}}`,
-	)
-
-	chunks := collectChunks(t, p.streamGenerations(resp, underlying.ImageFormatPNG))
-	if len(chunks) != 2 {
-		t.Fatalf("expected 2 chunks, got %d", len(chunks))
-	}
-
-	partial := chunks[0]
-	if partial.Index != 0 || partial.PartialImage == nil || string(partial.PartialImage.Data) != "partial" {
-		t.Fatalf("unexpected partial chunk: %+v", partial)
-	}
-	if partial.PartialImage.MediaType != underlying.MediaTypeImagePNG {
-		t.Fatalf("unexpected partial media type: %q", partial.PartialImage.MediaType)
-	}
-
-	terminal := chunks[1]
-	if terminal.Result == nil || len(terminal.Result.Images) != 1 ||
-		string(terminal.Result.Images[0].Data) != "final" {
-		t.Fatalf("unexpected terminal chunk: %+v", terminal)
-	}
-	usage := terminal.Result.Usage
-	// The output without details is in the total only.
-	assertUsage(t, usage, `{"type":"usage","input":10,"image":{},"total":30}`)
-}
-
-func TestEditsStreamEvents(t *testing.T) {
-	p := newImageTestProvider("https://api.openai.com/v1/responses")
-	resp := sseResponse(
-		`data: {"type":"image_edit.partial_image","b64_json":"cGFydGlhbA==","partial_image_index":1,"output_format":"webp"}`,
-		`data: {"type":"image_edit.completed","b64_json":"ZmluYWw=","output_format":"webp","usage":{"input_tokens":5,"input_tokens_details":{"image_tokens":4,"text_tokens":1},"output_tokens":7,"output_tokens_details":{"image_tokens":6,"text_tokens":1},"total_tokens":12}}`,
-	)
-
-	chunks := collectChunks(t, p.streamEdits(resp, underlying.ImageFormatWebP))
-	if len(chunks) != 2 {
-		t.Fatalf("expected 2 chunks, got %d", len(chunks))
-	}
-
-	if chunks[0].Index != 1 || chunks[0].PartialImage.MediaType != underlying.MediaTypeImageWebP {
-		t.Fatalf("unexpected partial chunk: %+v", chunks[0])
-	}
-
-	assertUsage(
-		t,
-		chunks[1].Result.Usage,
-		`{"type":"usage","input":1,"output":1,"image":{"input":4,"output":6},"total":12}`,
-	)
 }
 
 // assertUsage compares the JSON of the usage, regardless of the order of the keys.
@@ -335,33 +293,6 @@ func assertUsage(t *testing.T, usage *underlying.UsageContent, want string) {
 
 	if !reflect.DeepEqual(gotValue, wantValue) {
 		t.Fatalf("unexpected usage\n got %s\nwant %s", got, want)
-	}
-}
-
-func TestStreamWithoutUsage(t *testing.T) {
-	p := newImageTestProvider("https://api.openai.com/v1/responses")
-	resp := sseResponse(
-		`data: {"type":"image_generation.completed","b64_json":"ZmluYWw=","output_format":"png"}`,
-	)
-
-	chunks := collectChunks(t, p.streamGenerations(resp, underlying.ImageFormatPNG))
-	if usage := chunks[0].Result.Usage; usage != nil {
-		t.Fatalf("unexpected usage: %+v", usage)
-	}
-}
-
-func TestStreamWithoutImagesErrors(t *testing.T) {
-	p := newImageTestProvider("https://api.openai.com/v1/responses")
-	resp := sseResponse(
-		`data: {"type":"image_generation.partial_image","b64_json":"cGFydGlhbA==","partial_image_index":0,"output_format":"png"}`,
-	)
-
-	var streamErr error
-	for _, err := range p.streamGenerations(resp, underlying.ImageFormatPNG) {
-		streamErr = err
-	}
-	if streamErr == nil || !strings.Contains(streamErr.Error(), "without any image") {
-		t.Fatalf("expected a missing image error, got %v", streamErr)
 	}
 }
 
@@ -416,17 +347,27 @@ func TestGenerateImageBlockingAgainstServer(t *testing.T) {
 		client: server.Client(),
 		options: &underlying.ProviderOptions{
 			ImageGenURL: server.URL + "/v1/images/generations",
-			Catalog:     &underlying.Catalog{ID: "gpt-image-2"},
+			Catalog: &underlying.Catalog{
+				ID:         "gpt-image-2",
+				Modalities: underlying.Modalities{Output: []string{"image"}},
+			},
 		},
 		logger: slog.Default().With("llm", "openai"),
 	}
 
-	result, err := p.GenImage(
-		context.Background(),
-		&underlying.ImageRequest{Prompt: "a cat", PartialImages: 2},
-	)
-	if err != nil {
-		t.Fatal(err)
+	var usage *underlying.UsageContent
+	var result underlying.MessageContents
+	for chunk, err := range p.Generate(context.Background(), imageRequest("a cat", underlying.ResponseFormat{})) {
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		switch chunk.Type {
+		case underlying.ResponseChunkTypeUsage:
+			usage, _ = chunk.Contents[0].(*underlying.UsageContent)
+		case underlying.ResponseChunkTypeFinal:
+			result = chunk.Contents
+		}
 	}
 
 	if requestBody["stream"] != false {
@@ -437,14 +378,18 @@ func TestGenerateImageBlockingAgainstServer(t *testing.T) {
 		t.Fatal("partial_images must be omitted for blocking requests")
 	}
 
-	if len(result.Images) != 1 || string(result.Images[0].Data) != "final" ||
-		result.Images[0].MediaType != underlying.MediaTypeImageJPG {
+	if len(result) != 1 {
 		t.Fatalf("unexpected result: %+v", result)
+	}
+
+	image, ok := result[0].(*underlying.MediaContent)
+	if !ok || string(image.Data) != "final" || image.MediaType != underlying.MediaTypeImageJPG {
+		t.Fatalf("unexpected image: %+v", result[0])
 	}
 
 	assertUsage(
 		t,
-		result.Usage,
+		usage,
 		`{"type":"usage","input":44,"image":{"input":1024,"output":515},"total":1583}`,
 	)
 }
@@ -477,4 +422,52 @@ func TestPDFContentFeedsFileInput(t *testing.T) {
 	if !strings.Contains(record, underlying.LogTagBase64) || !strings.Contains(record, "report.pdf") {
 		t.Fatalf("expected the tag and the file name in the log, got %s", record)
 	}
+}
+
+func TestGenerateDispatchesByModelKind(t *testing.T) {
+	t.Run("text model rejects image response format", func(t *testing.T) {
+		provider := newImageTestProvider("")
+		provider.options.Catalog.Modalities = underlying.Modalities{Output: []string{"text"}}
+
+		var got error
+		for _, err := range provider.Generate(
+			t.Context(),
+			imageRequest("a cat", underlying.ResponseFormat{}),
+		) {
+			if err != nil {
+				got = err
+			}
+		}
+
+		if got == nil || !strings.Contains(got.Error(), "text model does not support image response format") {
+			t.Fatalf("unexpected error: %v", got)
+		}
+	})
+
+	t.Run("image model rejects text response format", func(t *testing.T) {
+		provider := newImageTestProvider("")
+		request := &underlying.GenerateRequest{
+			Messages: []*underlying.Message{
+				underlying.NewMessage(
+					underlying.RoleUser,
+					underlying.MessageContents{underlying.NewTextContent("a cat")},
+				),
+			},
+			ResponseFormat: []*underlying.ResponseFormat{{
+				Type:   underlying.ResponseFormatText,
+				Schema: &jsonschema.Schema{},
+			}},
+		}
+
+		var got error
+		for _, err := range provider.Generate(t.Context(), request) {
+			if err != nil {
+				got = err
+			}
+		}
+
+		if got == nil || !strings.Contains(got.Error(), "image model does not support text response format") {
+			t.Fatalf("unexpected error: %v", got)
+		}
+	})
 }

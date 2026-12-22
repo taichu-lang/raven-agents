@@ -15,6 +15,7 @@ type RunFunc = func(ctx context.Context, input *underlying.GenerateRequest) unde
 type Runner struct {
 	logger     *slog.Logger
 	underlying underlying.Provider
+	kind       underlying.ModelKind
 
 	// entrypoint for the agent, which combines all the middlewares.
 	entrypoint RunFunc
@@ -25,23 +26,26 @@ type Runner struct {
 // injection point for per-call concerns like metering.
 func NewRunner(options *underlying.ProviderOptions, extra ...Middleware) *Runner {
 	a := &Runner{
-		logger:     slog.Default().With("runner", "generator"),
+		logger: slog.Default().With("runner", "generator"),
+		// TODO(Leo): maybe the provider can be constructed outside of agent, then it can use reused.
 		underlying: NewProvider(options),
+		kind:       options.Catalog.Kind(),
 	}
 
-	middlewares := append(
-		[]Middleware{NewStructuredOutputMiddleware(), NewLoggerMiddleware(a.logger)},
-		extra...,
-	)
+	middlewares := append([]Middleware{NewLoggerMiddleware(a.logger)}, extra...)
 
-	// -> structured_output::run
-	//   -> logger::run
-	//      -> generator::gen
-	//      <- generator::chunk
-	//   <- logger::next
-	// <- structured_output::next
+	// -> logger::run
+	//    -> middleware::run
+	//       -> generator::gen
+	//       <- generator::chunk
+	//    <- middleware::next
+	// <- logger::next
 	a.entrypoint = compileRunChain(a.invoke, middlewares)
 	return a
+}
+
+func (a *Runner) TaskKind() underlying.ModelKind {
+	return a.kind
 }
 
 func (a *Runner) RunText(ctx context.Context, text string) underlying.ResponseStream {
@@ -57,7 +61,7 @@ func (a *Runner) Run(ctx context.Context, input *underlying.GenerateRequest) und
 }
 
 func (a *Runner) invoke(ctx context.Context, input *underlying.GenerateRequest) underlying.ResponseStream {
-	return a.underlying.GenText(ctx, input)
+	return a.underlying.Generate(ctx, input)
 }
 
 // NewProvider builds the provider of the options, ex: for direct image generation that bypasses the runner

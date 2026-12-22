@@ -17,49 +17,51 @@ import (
 // maxSourceImages is the most reference images the image models take.
 const maxSourceImages = 14
 
-// GenImageStream generates or edits images. The api has no progressive previews, so the stream only emits the
-// terminal chunk; req.PartialImages is ignored.
-func (p *Provider) GenImageStream(
+// generateImage generates or edits images with a blocking request. The request context is the only deadline:
+// a large image may take several minutes.
+func (p *Provider) generateImage(
 	ctx context.Context,
-	req *underlying.ImageRequest,
-) (underlying.ImageStream, error) {
-	params, err := p.newImageInteraction(req)
-	if err != nil {
-		return nil, err
-	}
-
-	return func(yield func(*underlying.ImageChunk, error) bool) {
-		result, err := p.createImage(ctx, params)
+	req *underlying.GenerateRequest,
+) underlying.ResponseStream {
+	return func(yield func(*underlying.ResponseChunk, error) bool) {
+		params, err := p.newImageInteraction(req)
 		if err != nil {
 			yield(nil, err)
 			return
 		}
 
-		yield(&underlying.ImageChunk{Result: result}, nil)
-	}, nil
-}
+		contents, usage, err := p.createImage(ctx, params)
+		if err != nil {
+			yield(nil, err)
+			return
+		}
 
-// GenImage generates or edits images with a blocking request. The request context is the only deadline: a large
-// image may take several minutes.
-func (p *Provider) GenImage(
-	ctx context.Context,
-	req *underlying.ImageRequest,
-) (*underlying.ImageResult, error) {
-	params, err := p.newImageInteraction(req)
-	if err != nil {
-		return nil, err
+		if usage != nil {
+			if !yield(&underlying.ResponseChunk{
+				Type:     underlying.ResponseChunkTypeUsage,
+				Role:     underlying.RoleAssistant,
+				Contents: underlying.MessageContents{usage},
+			}, nil) {
+				return
+			}
+		}
+
+		message := underlying.NewMessage(underlying.RoleAssistant, contents)
+		yield(&underlying.ResponseChunk{
+			Message:      *message,
+			Type:         underlying.ResponseChunkTypeFinal,
+			FinishReason: underlying.FinishReasonDone,
+		}, nil)
 	}
-
-	return p.createImage(ctx, params)
 }
 
 func (p *Provider) createImage(
 	ctx context.Context,
 	params *interactions.CreateModelInteraction,
-) (*underlying.ImageResult, error) {
+) (underlying.MessageContents, *underlying.UsageContent, error) {
 	if p.imageErr != nil {
 		p.logger.Error("invalid provider options", "err", p.imageErr)
-		return nil, p.imageErr
+		return nil, nil, p.imageErr
 	}
 
 	p.logger.Debug("request of image generation", "model", params.Model)
@@ -69,28 +71,28 @@ func (p *Provider) createImage(
 	})
 	if err != nil {
 		p.logger.Error("failed to create image interaction", "err", err)
-		return nil, err
+		return nil, nil, err
 	}
 
 	if response.Interaction == nil {
-		return nil, errors.New("gemini: empty response")
+		return nil, nil, errors.New("gemini: empty response")
 	}
 
-	result, err := imageResultFrom(response.Interaction)
+	contents, usage, err := imageResultFrom(response.Interaction)
 	if err != nil {
 		p.logger.Error("image generation failed", "err", err)
-		return nil, err
+		return nil, nil, err
 	}
 
-	return result, nil
+	return contents, usage, nil
 }
 
 // newImageInteraction converts the request. The instructions of the provider are left out: they are written for
 // a conversation, not for an image.
 func (p *Provider) newImageInteraction(
-	req *underlying.ImageRequest,
+	req *underlying.GenerateRequest,
 ) (*interactions.CreateModelInteraction, error) {
-	format, err := imageFormatFrom(req)
+	format, err := imageFormat(req)
 	if err != nil {
 		return nil, err
 	}
@@ -113,7 +115,7 @@ func (p *Provider) newImageInteraction(
 		Store:  new(false),
 	}
 
-	if level := p.imageThinkingLevel(req.Quality); level != "" {
+	if level := p.imageThinkingLevel(imageQuality(req)); level != "" {
 		params.GenerationConfig = &interactions.GenerationConfig{ThinkingLevel: &level}
 	}
 
@@ -142,18 +144,32 @@ func (p *Provider) imageThinkingLevel(quality underlying.ImageQuality) interacti
 	return ""
 }
 
-// imageSizeFrom returns the size to ask for, empty to let the model decide. An explicit size overrides the
+// imageQuality returns the requested quality tier, empty when the request has no image options.
+func imageQuality(req *underlying.GenerateRequest) underlying.ImageQuality {
+	if format := req.GetImageResponseFormat(); format != nil {
+		return format.Quality
+	}
+
+	return ""
+}
+
+// imageSize returns the size to ask for, empty to let the model decide. An explicit size overrides the
 // resolution of the quality tier.
-func imageSizeFrom(req *underlying.ImageRequest) interactions.ImageResponseFormatImageSize {
-	if req.Size == underlying.ImageSizeAuto {
+func imageSize(req *underlying.GenerateRequest) interactions.ImageResponseFormatImageSize {
+	format := req.GetImageResponseFormat()
+	if format == nil {
 		return ""
 	}
 
-	if req.Size != "" {
-		return interactions.ImageResponseFormatImageSize(req.Size)
+	if format.Size == underlying.ImageSizeAuto {
+		return ""
 	}
 
-	switch req.Quality {
+	if format.Size != "" {
+		return interactions.ImageResponseFormatImageSize(format.Size)
+	}
+
+	switch format.Quality {
 	case underlying.ImageQualityLow:
 		return interactions.ImageResponseFormatImageSizeOneK
 	case underlying.ImageQualityMedium, underlying.ImageQualityHigh:
@@ -163,61 +179,51 @@ func imageSizeFrom(req *underlying.ImageRequest) interactions.ImageResponseForma
 	}
 }
 
-// imageFormatFrom validates the request and converts its output options; the ones the api lacks are refused.
-// Which sizes and ratios are available depends on the model, so that is left to the api.
-func imageFormatFrom(req *underlying.ImageRequest) (*interactions.ImageResponseFormat, error) {
-	if err := req.Validate(); err != nil {
+// imageFormat validates the request and converts its output options; the ones the api lacks are refused. Which
+// sizes and ratios are available depends on the model, so that is left to the api.
+func imageFormat(req *underlying.GenerateRequest) (*interactions.ImageResponseFormat, error) {
+	if err := req.ValidateImage(); err != nil {
 		return nil, err
 	}
 
-	// The api has no such parameter: the model only follows a number of images asked for in the prompt.
-	if req.Count < 0 || req.Count > 1 {
-		return nil, fmt.Errorf("image request: gemini generates one image per request, got count %d", req.Count)
-	}
-
-	if req.Moderation != "" && req.Moderation != "auto" {
-		return nil, fmt.Errorf("image request: gemini does not support moderation %q", req.Moderation)
+	options := req.GetImageResponseFormat()
+	if options == nil {
+		options = &underlying.ResponseFormat{}
 	}
 
 	format := &interactions.ImageResponseFormat{}
-	if size := imageSizeFrom(req); size != "" {
+	if size := imageSize(req); size != "" {
 		if !size.IsExact() {
 			return nil, fmt.Errorf(
 				"image request: size must be \"auto\" or one of %v, got %q",
-				interactions.ImageResponseFormatImageSizeValues(), req.Size,
+				interactions.ImageResponseFormatImageSizeValues(), options.Size,
 			)
 		}
 
 		format.ImageSize = &size
 	}
 
-	if req.AspectRatio != "" {
-		ratio := interactions.ImageResponseFormatAspectRatio(req.AspectRatio)
+	if options.AspectRatio != "" {
+		ratio := interactions.ImageResponseFormatAspectRatio(options.AspectRatio)
 		if !ratio.IsExact() {
 			return nil, fmt.Errorf(
 				"image request: aspect ratio must be one of %v, got %q",
-				interactions.ImageResponseFormatAspectRatioValues(), req.AspectRatio,
+				interactions.ImageResponseFormatAspectRatioValues(), options.AspectRatio,
 			)
 		}
 
 		format.AspectRatio = &ratio
 	}
 
-	switch req.Format {
+	switch options.Format {
 	case "":
 	case underlying.ImageFormatPNG, underlying.ImageFormatJPEG:
-		format.MimeType = new(interactions.ImageResponseFormatMimeType(req.Format.MediaType()))
+		format.MimeType = new(interactions.ImageResponseFormatMimeType(options.Format.MediaType()))
 	default:
-		return nil, fmt.Errorf("image request: gemini generates png or jpeg images, got format %q", req.Format)
-	}
-
-	if req.Background != "" {
-		background := interactions.ImageBackground(req.Background)
-		if !background.IsExact() {
-			return nil, fmt.Errorf("image request: gemini does not support background %q", req.Background)
-		}
-
-		format.Background = &background
+		return nil, fmt.Errorf(
+			"image request: gemini generates png or jpeg images, got format %q",
+			options.Format,
+		)
 	}
 
 	return format, nil
@@ -225,39 +231,40 @@ func imageFormatFrom(req *underlying.ImageRequest) (*interactions.ImageResponseF
 
 // imageInputFrom renders the source images followed by the prompt. The mask comes right after the first image,
 // which is the one it applies to.
-func imageInputFrom(req *underlying.ImageRequest) ([]interactions.Content, error) {
-	if len(req.Images) > maxSourceImages {
+func imageInputFrom(req *underlying.GenerateRequest) ([]interactions.Content, error) {
+	sources, mask := req.Images()
+	if len(sources) > maxSourceImages {
 		return nil, fmt.Errorf(
-			"image request: at most %d source images, got %d", maxSourceImages, len(req.Images))
+			"image request: at most %d source images, got %d", maxSourceImages, len(sources))
 	}
 
-	parts := make([]interactions.Content, 0, len(req.Images)+2)
-	for i, source := range req.Images {
-		// A media library reference has no bytes until the image runner resolves it.
+	parts := make([]interactions.Content, 0, len(sources)+2)
+	for i, source := range sources {
+		// A media library reference has no bytes until the image middleware resolves it.
 		part, ok := imagePart(source)
 		if !ok {
 			return nil, fmt.Errorf("image request: images[%d]: neither bytes nor an http(s) url", i)
 		}
 
-		if i > 0 || req.Mask == nil {
+		if i > 0 || mask == nil {
 			parts = append(parts, part)
 			continue
 		}
 
-		mask, err := maskFrom(req.Mask, source)
+		maskImage, err := maskFrom(mask, source)
 		if err != nil {
 			return nil, err
 		}
 
 		part.ImageContent.Annotations = referenceAs(interactions.ImageReferenceTypeBaseImage)
 		parts = append(parts, part, interactions.NewContent(interactions.ImageContent{
-			Data:        new(base64.StdEncoding.EncodeToString(mask)),
+			Data:        new(base64.StdEncoding.EncodeToString(maskImage)),
 			MimeType:    new(interactions.ImageContentMimeTypeImagePng),
 			Annotations: referenceAs(interactions.ImageReferenceTypeMask),
 		}))
 	}
 
-	return append(parts, textPart(req.Prompt)), nil
+	return append(parts, textPart(req.ImagePrompt())), nil
 }
 
 // referenceAs tells the model what an image of a masked edit is for.
@@ -268,14 +275,16 @@ func referenceAs(reference interactions.ImageReferenceType) []interactions.Image
 }
 
 // imageResultFrom collects the images of the model output. The images of the thoughts are drafts.
-func imageResultFrom(interaction *interactions.Interaction) (*underlying.ImageResult, error) {
+func imageResultFrom(
+	interaction *interactions.Interaction,
+) (underlying.MessageContents, *underlying.UsageContent, error) {
 	output := newAccumulator()
 	output.onInteraction(interaction)
 	if err := output.failure(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
-	result := &underlying.ImageResult{Images: make([]*underlying.MediaContent, 0)}
+	contents := make(underlying.MessageContents, 0)
 	for _, received := range interaction.Steps {
 		if received.ModelOutputStep == nil {
 			continue
@@ -288,26 +297,25 @@ func imageResultFrom(interaction *interactions.Interaction) (*underlying.ImageRe
 
 			image, err := mediaFrom(content.ImageContent)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 
 			if image != nil {
-				result.Images = append(result.Images, image)
+				contents = append(contents, image)
 			}
 		}
 	}
 
-	if len(result.Images) == 0 {
+	if len(contents) == 0 {
 		// The model explains in text why it made no image, ex: a refusal.
 		if text := output.finalChunk().Contents.CollectText(); text != "" {
-			return nil, fmt.Errorf("gemini: no image generated (%s): %s", output.status, text)
+			return nil, nil, fmt.Errorf("gemini: no image generated (%s): %s", output.status, text)
 		}
 
-		return nil, fmt.Errorf("gemini: no image generated (%s)", output.status)
+		return nil, nil, fmt.Errorf("gemini: no image generated (%s)", output.status)
 	}
 
-	result.Usage = imageUsageFrom(interaction.Usage)
-	return result, nil
+	return contents, imageUsageFrom(interaction.Usage), nil
 }
 
 // imageUsageFrom splits the usage into text and image, nil when none is reported. The thoughts count as text

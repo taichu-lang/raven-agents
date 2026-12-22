@@ -2,6 +2,7 @@ package generative
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"sync"
@@ -26,6 +27,88 @@ type MediaBudget struct {
 	PDFs int
 }
 
+// MediaResolver loads media library references into bytes. It caches each resolved media by id for its lifetime
+// (one agent, so one request), so the same media is loaded at most once.
+type MediaResolver struct {
+	media  underlying.MediaStore
+	logger *slog.Logger
+
+	mu       sync.Mutex
+	resolved map[string]*underlying.MediaContent
+}
+
+// NewMediaResolver builds a resolver backed by media.
+func NewMediaResolver(media underlying.MediaStore) *MediaResolver {
+	return &MediaResolver{
+		media:    media,
+		logger:   slog.With("middleware", "media"),
+		resolved: make(map[string]*underlying.MediaContent),
+	}
+}
+
+// Resolve returns the media with its bytes loaded. Inline media and references without a media library id are
+// returned as is. A reference that no longer exists returns an error.
+//
+// The returned media is read-only: it is shared through the resolver cache, so callers must not modify it.
+// Callers that need to change a field copy it first. If reads and writes ever need to run concurrently, the
+// copy should be provided by a unified Copy method on MediaContent or MessageContent instead of per caller.
+func (r *MediaResolver) Resolve(
+	ctx context.Context,
+	media *underlying.MediaContent,
+) (*underlying.MediaContent, error) {
+	if media == nil {
+		return nil, errors.New("media is nil")
+	}
+
+	id, ok := media.MediaID()
+	if !ok {
+		return media, nil
+	}
+
+	if r.media == nil {
+		return nil, errors.New("media store is not configured")
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	if resolved, ok := r.resolved[id]; ok {
+		return resolved, nil
+	}
+
+	resolved, err := r.media.Load(ctx, id)
+	if err != nil {
+		r.logger.Warn("failed to resolve media", "id", id, "err", err)
+		return nil, err
+	}
+
+	if resolved == nil {
+		return nil, fmt.Errorf("%s not found", id)
+	}
+
+	// Load returns a media owned by the caller, so it is prepared in place before being cached.
+	prepared := resolved
+	prepared.URI = ""
+	if prepared.MediaType == "" {
+		prepared.MediaType = media.MediaType
+	}
+
+	if prepared.Alt == "" {
+		prepared.Alt = media.Alt
+	}
+
+	if prepared.Name == "" {
+		prepared.Name = media.Name
+	}
+
+	if prepared.Metadata == nil {
+		prepared.Metadata = media.Metadata
+	}
+
+	r.resolved[id] = prepared
+	return prepared, nil
+}
+
 // MediaMiddleware prepares the media of the conversation for a text model, on the request only (the stored
 // history is never touched):
 //
@@ -38,21 +121,15 @@ type MediaBudget struct {
 //   - Documents attached by the user are sent as their content: a markdown file as text, a pdf as a document
 //     within the pdf budget. A pdf the model does not get is named in a text placeholder.
 type MediaMiddleware struct {
-	media  underlying.MediaStore
-	budget MediaBudget
-	logger *slog.Logger
-
-	mu       sync.Mutex
-	resolved map[string]*underlying.MediaContent
+	budget   MediaBudget
+	resolver *MediaResolver
 }
 
 // NewMediaMiddleware builds the media middleware; budget bounds the images and pdfs sent as content.
 func NewMediaMiddleware(media underlying.MediaStore, budget MediaBudget) *MediaMiddleware {
 	return &MediaMiddleware{
-		media:    media,
 		budget:   MediaBudget{Images: max(budget.Images, 0), PDFs: max(budget.PDFs, 0)},
-		logger:   slog.With("middleware", "media"),
-		resolved: make(map[string]*underlying.MediaContent),
+		resolver: NewMediaResolver(media),
 	}
 }
 
@@ -236,7 +313,7 @@ func (m *MediaMiddleware) render(
 		return underlying.MessageContents{m.placeholder(media)}
 	}
 
-	resolved, err := m.resolve(ctx, media)
+	resolved, err := m.resolver.Resolve(ctx, media)
 	if err != nil || resolved == nil {
 		return underlying.MessageContents{
 			underlying.NewTextContent(fmt.Sprintf("[image id=%s: no longer available]", mediaLabel(media))),
@@ -264,7 +341,7 @@ func (m *MediaMiddleware) renderDocument(
 		}
 	}
 
-	resolved, err := m.resolve(ctx, media)
+	resolved, err := m.resolver.Resolve(ctx, media)
 	if err != nil || resolved == nil || len(resolved.Data) == 0 {
 		return underlying.NewTextContent(fmt.Sprintf("[document: %s, no longer available]", name))
 	}
@@ -273,10 +350,6 @@ func (m *MediaMiddleware) renderDocument(
 		return underlying.NewTextContent(
 			fmt.Sprintf("<document name=%q>\n%s\n</document>", name, resolved.Data),
 		)
-	}
-
-	if resolved.Name == "" {
-		resolved.Name = media.Name
 	}
 
 	return resolved
@@ -296,34 +369,6 @@ func (m *MediaMiddleware) placeholder(media *underlying.MediaContent) underlying
 	}
 
 	return underlying.NewTextContent(fmt.Sprintf("[image id=%s: %s]", mediaLabel(media), media.Alt))
-}
-
-// resolve loads a media library reference into bytes, once per media for the lifetime of the middleware (one
-// agent, so one request).
-func (m *MediaMiddleware) resolve(
-	ctx context.Context,
-	media *underlying.MediaContent,
-) (*underlying.MediaContent, error) {
-	id, ok := media.MediaID()
-	if !ok {
-		return media, nil
-	}
-
-	m.mu.Lock()
-	defer m.mu.Unlock()
-
-	if resolved, ok := m.resolved[id]; ok {
-		return resolved, nil
-	}
-
-	resolved, err := m.media.Load(ctx, id)
-	if err != nil {
-		m.logger.Warn("failed to resolve media", "id", id, "err", err)
-		return nil, err
-	}
-
-	m.resolved[id] = resolved
-	return resolved, nil
 }
 
 func mediaLabel(media *underlying.MediaContent) string {

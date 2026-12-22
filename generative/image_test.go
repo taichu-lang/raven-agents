@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/taichu-lang/raven-agents/generative/underlying"
@@ -12,117 +13,323 @@ import (
 
 type fakeImageProvider struct {
 	underlying.Provider
-	calls int
+
+	calls   int
+	request *underlying.GenerateRequest
+	err     error
+	usage   *underlying.UsageContent
 }
 
-func (f *fakeImageProvider) GenImage(
-	context.Context,
-	*underlying.ImageRequest,
-) (*underlying.ImageResult, error) {
+func (f *fakeImageProvider) Generate(
+	_ context.Context,
+	input *underlying.GenerateRequest,
+) underlying.ResponseStream {
 	f.calls++
-	return &underlying.ImageResult{
-		Images: []*underlying.MediaContent{
-			underlying.NewMediaContentFromData(underlying.MediaTypeImagePNG, []byte("image")),
-		},
-		Usage: &underlying.UsageContent{Total: 3},
-	}, nil
+	f.request = input
+	return func(yield func(*underlying.ResponseChunk, error) bool) {
+		if f.err != nil {
+			yield(nil, f.err)
+			return
+		}
+
+		usage := f.usage
+		if usage == nil {
+			usage = &underlying.UsageContent{Total: 3}
+		}
+		if usage.Total > 0 && !yield(&underlying.ResponseChunk{
+			Type:     underlying.ResponseChunkTypeUsage,
+			Role:     underlying.RoleAssistant,
+			Contents: underlying.MessageContents{usage},
+		}, nil) {
+			return
+		}
+
+		message := underlying.NewMessage(
+			underlying.RoleAssistant,
+			underlying.MessageContents{
+				underlying.NewMediaContentFromData(underlying.MediaTypeImagePNG, []byte("image")),
+			},
+		)
+		yield(&underlying.ResponseChunk{
+			Message:      *message,
+			Type:         underlying.ResponseChunkTypeFinal,
+			FinishReason: underlying.FinishReasonDone,
+		}, nil)
+	}
 }
 
 type fakeMediaStore struct {
 	underlying.MediaStore
-	err error
+
+	media   map[string]*underlying.MediaContent
+	saveErr error
+	saved   []*underlying.MediaContent
+	metas   []*underlying.MediaMeta
+}
+
+func (f *fakeMediaStore) Load(_ context.Context, id string) (*underlying.MediaContent, error) {
+	return f.media[id], nil
 }
 
 func (f *fakeMediaStore) Save(
 	_ context.Context,
 	media *underlying.MediaContent,
-	_ *underlying.MediaMeta,
+	meta *underlying.MediaMeta,
 ) (*underlying.MediaContent, error) {
-	return media, f.err
+	if f.saveErr != nil {
+		return nil, f.saveErr
+	}
+
+	f.saved = append(f.saved, media)
+	f.metas = append(f.metas, meta)
+	return underlying.NewMediaReference("med_out", media.MediaType, ""), nil
 }
 
-// imageRecorder records the calls it wraps and refuses them when err is set.
-type imageRecorder struct {
-	SummaryTagMiddleware
+type middlewareRecorder struct {
 	name   string
 	err    error
 	events *[]string
 }
 
-func (r *imageRecorder) RunImage(
-	next ImageRunFunc,
+func (r *middlewareRecorder) Run(
+	next RunFunc,
 	ctx context.Context,
-	request *underlying.ImageRequest,
-) (*ImageOutput, error) {
-	if r.err != nil {
-		return nil, r.err
-	}
+	input *underlying.GenerateRequest,
+) underlying.ResponseStream {
+	return func(yield func(*underlying.ResponseChunk, error) bool) {
+		if r.err != nil {
+			yield(nil, r.err)
+			return
+		}
 
-	*r.events = append(*r.events, r.name+" before")
-	output, err := next(ctx, request)
-	if err != nil {
-		*r.events = append(*r.events, r.name+" failed")
-		return nil, err
-	}
+		*r.events = append(*r.events, r.name+" before")
+		for chunk, err := range next(ctx, input) {
+			if err != nil {
+				*r.events = append(*r.events, r.name+" failed")
+				yield(nil, err)
+				return
+			}
 
-	*r.events = append(*r.events, r.name+" after")
-	return output, nil
+			if !yield(chunk, nil) {
+				return
+			}
+		}
+
+		*r.events = append(*r.events, r.name+" after")
+	}
 }
 
-func newTestImageRunner(store *fakeMediaStore, middlewares ...Middleware) (*ImageRunner, *fakeImageProvider) {
+func newImageRequest(
+	prompt string,
+	sources []*underlying.MediaContent,
+	mask *underlying.MediaContent,
+) *underlying.GenerateRequest {
+	contents := underlying.MessageContents{underlying.NewTextContent(prompt)}
+	for _, source := range sources {
+		contents = append(contents, source)
+	}
+	if mask != nil {
+		contents = append(contents, mask)
+	}
+
+	return &underlying.GenerateRequest{
+		Messages: []*underlying.Message{
+			underlying.NewMessage(underlying.RoleUser, contents),
+		},
+		ResponseFormat: []*underlying.ResponseFormat{{Type: underlying.ResponseFormatImage}},
+	}
+}
+
+func maskReference(id string) *underlying.MediaContent {
+	mask := reference(id)
+	mask.Metadata = &underlying.MediaMetadata{ReferenceType: underlying.MediaReferenceMask}
+	return mask
+}
+
+func collectImageChunks(t *testing.T, stream underlying.ResponseStream) []*underlying.ResponseChunk {
+	t.Helper()
+
+	chunks := make([]*underlying.ResponseChunk, 0)
+	for chunk, err := range stream {
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		chunks = append(chunks, chunk)
+	}
+
+	return chunks
+}
+
+func newTestImageRunner(store *fakeMediaStore, middlewares ...Middleware) (*Runner, *fakeImageProvider) {
 	provider := &fakeImageProvider{}
-	runner := &ImageRunner{logger: slog.Default(), underlying: provider, media: store}
-	runner.entrypoint = compileImageChain(runner.generate, middlewares)
+	runner := &Runner{logger: slog.Default(), underlying: provider}
+	chain := append([]Middleware{}, middlewares...)
+	chain = append(chain, NewImageMediaMiddleware(store))
+	runner.entrypoint = compileRunChain(runner.invoke, chain)
 	return runner, provider
 }
 
-func TestImageMiddlewares(t *testing.T) {
-	refused := errors.New("refused")
-	request := &underlying.ImageRequest{Prompt: "a cat"}
+func TestImageMediaMiddlewareResolvesAndSaves(t *testing.T) {
+	store := &fakeMediaStore{media: map[string]*underlying.MediaContent{
+		"med_src":  underlying.NewMediaContentFromData(underlying.MediaTypeImagePNG, []byte("src")),
+		"med_mask": underlying.NewMediaContentFromData(underlying.MediaTypeImagePNG, []byte("mask")),
+	}}
+	runner, provider := newTestImageRunner(store)
+	request := newImageRequest(
+		"a cat",
+		[]*underlying.MediaContent{reference("med_src")},
+		maskReference("med_mask"),
+	)
 
-	t.Run("wrap in order and skip the text ones", func(t *testing.T) {
-		events := make([]string, 0)
-		runner, _ := newTestImageRunner(
-			&fakeMediaStore{},
-			&imageRecorder{name: "outer", events: &events},
-			NewSummaryTagMiddleware(),
-			nil,
-			&imageRecorder{name: "inner", events: &events},
-		)
+	chunks := collectImageChunks(t, runner.Run(t.Context(), request))
+	if len(chunks) != 2 {
+		t.Fatalf("got %d chunks, want usage and final", len(chunks))
+	}
 
-		output, err := runner.Generate(t.Context(), request)
-		if err != nil || output.Usage.Total != 3 {
-			t.Fatalf("unexpected output %+v, %v", output, err)
-		}
+	if chunks[0].Type != underlying.ResponseChunkTypeUsage ||
+		chunks[1].Type != underlying.ResponseChunkTypeFinal {
+		t.Fatalf("unexpected chunk order: %q, %q", chunks[0].Type, chunks[1].Type)
+	}
 
-		if want := []string{"outer before", "inner before", "inner after", "outer after"}; !slices.Equal(events, want) {
-			t.Fatalf("events = %v, want %v", events, want)
-		}
+	sources, mask := provider.request.Images()
+	if len(sources) != 1 || string(sources[0].Data) != "src" {
+		t.Fatalf("source was not resolved: %+v", sources)
+	}
+
+	if mask == nil || string(mask.Data) != "mask" || !mask.IsMask() {
+		t.Fatalf("mask was not resolved with its metadata: %+v", mask)
+	}
+
+	if len(store.saved) != 1 || string(store.saved[0].Data) != "image" {
+		t.Fatalf("unexpected saved media %+v", store.saved)
+	}
+
+	if store.metas[0].Prompt != "a cat" || store.metas[0].MessageID == "" {
+		t.Fatalf("unexpected media meta %+v", store.metas[0])
+	}
+
+	result, ok := chunks[1].Contents[0].(*underlying.MediaContent)
+	if !ok || result.URI != "raven-file://med_out" {
+		t.Fatalf("final content was not replaced by a reference: %+v", chunks[1].Contents)
+	}
+}
+
+func TestImageMediaMiddlewareWrapsInOrder(t *testing.T) {
+	events := make([]string, 0)
+	provider := &fakeImageProvider{}
+	runner := &Runner{logger: slog.Default(), underlying: provider}
+	runner.entrypoint = compileRunChain(runner.invoke, []Middleware{
+		&middlewareRecorder{name: "outer", events: &events},
+		NewImageMediaMiddleware(&fakeMediaStore{}),
+		&middlewareRecorder{name: "inner", events: &events},
 	})
 
-	t.Run("refuse before the model is called", func(t *testing.T) {
-		runner, provider := newTestImageRunner(&fakeMediaStore{}, &imageRecorder{err: refused})
-		if _, err := runner.Generate(t.Context(), request); !errors.Is(err, refused) {
-			t.Fatalf("err = %v, want %v", err, refused)
-		}
+	if _, err := drainImage(runner.Run(t.Context(), newImageRequest("a cat", nil, nil))); err != nil {
+		t.Fatal(err)
+	}
 
-		if provider.calls != 0 {
-			t.Fatal("the model was called despite the refusal")
-		}
+	if want := []string{"outer before", "inner before", "inner after", "outer after"}; !slices.Equal(
+		events,
+		want,
+	) {
+		t.Fatalf("events = %v, want %v", events, want)
+	}
+}
+
+func TestImageMediaMiddlewareRejects(t *testing.T) {
+	store := &fakeMediaStore{media: map[string]*underlying.MediaContent{
+		"med_a": underlying.NewMediaContentFromData(underlying.MediaTypeImagePNG, []byte("a")),
+	}}
+	runner, provider := newTestImageRunner(store)
+	tooMany := make([]*underlying.MediaContent, 0, MaxSourceImages+1)
+	for range MaxSourceImages + 1 {
+		tooMany = append(tooMany, reference("med_a"))
+	}
+
+	tests := map[string]*underlying.GenerateRequest{
+		"too many sources":    newImageRequest("edit", tooMany, nil),
+		"mask without source": newImageRequest("edit", nil, maskReference("med_a")),
+		"missing source":      newImageRequest("edit", []*underlying.MediaContent{reference("med_gone")}, nil),
+		"missing mask": newImageRequest("edit",
+			[]*underlying.MediaContent{reference("med_a")}, maskReference("med_gone")),
+		"empty prompt": newImageRequest(" ", nil, nil),
+	}
+	for name, request := range tests {
+		t.Run(name, func(t *testing.T) {
+			if _, err := drainImage(runner.Run(t.Context(), request)); err == nil {
+				t.Fatal("expected an error")
+			}
+		})
+	}
+
+	if provider.calls != 0 {
+		t.Fatalf("the provider was called %d times", provider.calls)
+	}
+}
+
+func TestImageMediaMiddlewareSaveFailureDoesNotYieldUsage(t *testing.T) {
+	events := make([]string, 0)
+	store := &fakeMediaStore{saveErr: errors.New("no space")}
+	provider := &fakeImageProvider{}
+	runner := &Runner{logger: slog.Default(), underlying: provider}
+	runner.entrypoint = compileRunChain(runner.invoke, []Middleware{
+		&middlewareRecorder{name: "metering", events: &events},
+		NewImageMediaMiddleware(store),
 	})
 
-	t.Run("an image that is not saved is a failure", func(t *testing.T) {
-		events := make([]string, 0)
-		runner, _ := newTestImageRunner(
-			&fakeMediaStore{err: errors.New("no space")},
-			&imageRecorder{name: "metering", events: &events},
-		)
-		if _, err := runner.Generate(t.Context(), request); err == nil {
-			t.Fatal("expected the save error")
+	var usageSeen bool
+	for chunk, err := range runner.Run(t.Context(), newImageRequest("a cat", nil, nil)) {
+		if err != nil {
+			if !strings.Contains(err.Error(), "save generated image") {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			continue
 		}
+		if chunk.Type == underlying.ResponseChunkTypeUsage {
+			usageSeen = true
+		}
+	}
 
-		if want := []string{"metering before", "metering failed"}; !slices.Equal(events, want) {
-			t.Fatalf("events = %v, want %v", events, want)
-		}
+	if usageSeen {
+		t.Fatal("usage was delivered despite the failed save")
+	}
+
+	if want := []string{"metering before", "metering failed"}; !slices.Equal(events, want) {
+		t.Fatalf("events = %v, want %v", events, want)
+	}
+}
+
+func TestImageMediaMiddlewarePropagatesProviderError(t *testing.T) {
+	providerErr := errors.New("upstream")
+	provider := &fakeImageProvider{err: providerErr}
+	events := make([]string, 0)
+	runner := &Runner{logger: slog.Default(), underlying: provider}
+	runner.entrypoint = compileRunChain(runner.invoke, []Middleware{
+		&middlewareRecorder{name: "metering", events: &events},
+		NewImageMediaMiddleware(&fakeMediaStore{}),
 	})
+
+	if _, err := drainImage(runner.Run(t.Context(), newImageRequest("a cat", nil, nil))); !errors.Is(
+		err,
+		providerErr,
+	) {
+		t.Fatalf("err = %v, want %v", err, providerErr)
+	}
+
+	if want := []string{"metering before", "metering failed"}; !slices.Equal(events, want) {
+		t.Fatalf("events = %v, want %v", events, want)
+	}
+}
+
+func drainImage(stream underlying.ResponseStream) ([]*underlying.ResponseChunk, error) {
+	chunks := make([]*underlying.ResponseChunk, 0)
+	for chunk, err := range stream {
+		if err != nil {
+			return chunks, err
+		}
+		chunks = append(chunks, chunk)
+	}
+
+	return chunks, nil
 }

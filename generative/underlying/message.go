@@ -1,6 +1,8 @@
 package underlying
 
 import (
+	"errors"
+	"fmt"
 	"log/slog"
 	"strings"
 
@@ -111,6 +113,11 @@ type GenerateRequest struct {
 	ResponseFormat []*ResponseFormat `json:"response_format,omitzero"`
 }
 
+// LogValue logs the request with the bytes of its media replaced by tags.
+func (r *GenerateRequest) LogValue() slog.Value {
+	return LogValue(r)
+}
+
 // GenerationConfig is the configuration of the generation shared by all the models.
 type GenerationConfig struct {
 	ReasoningLevel  ReasoningLevel `json:"reasoning_level,omitzero"`
@@ -145,6 +152,115 @@ func (r *GenerateRequest) GetTextResponseFormat() *ResponseFormat {
 				return format
 			}
 		}
+	}
+
+	return nil
+}
+
+// GetImageResponseFormat returns the image output options of the request, nil when the request has none. An
+// image model uses its defaults when the options are absent.
+func (r *GenerateRequest) GetImageResponseFormat() *ResponseFormat {
+	for _, format := range r.ResponseFormat {
+		if format != nil && format.Type == ResponseFormatImage {
+			return format
+		}
+	}
+
+	return nil
+}
+
+// ImagePrompt returns the prompt of an image generation or edit request: the text of the latest user
+// message. Image generation and edit are single turn; text requests do not use it.
+func (r *GenerateRequest) ImagePrompt() string {
+	for i := len(r.Messages) - 1; i >= 0; i-- {
+		message := r.Messages[i]
+		if message == nil || message.Role != RoleUser {
+			continue
+		}
+
+		return message.Contents.CollectText()
+	}
+
+	return ""
+}
+
+// Images returns the source images of an image generation or edit request, in order; plus the mark if present.
+func (r *GenerateRequest) Images() ([]*MediaContent, *MediaContent) {
+	sources := make([]*MediaContent, 0)
+	var mask *MediaContent
+	for _, message := range r.Messages {
+		if message == nil || message.Role != RoleUser {
+			continue
+		}
+
+		for _, content := range message.Contents {
+			media, ok := content.(*MediaContent)
+			if !ok || media == nil || !media.MediaType.Image() {
+				continue
+			}
+
+			if media.IsMask() {
+				mask = media
+				continue
+			}
+
+			sources = append(sources, media)
+		}
+	}
+
+	return sources, mask
+}
+
+// ValidateImage checks the provider-independent invariants of an image request.
+func (r *GenerateRequest) ValidateImage() error {
+	if strings.TrimSpace(r.ImagePrompt()) == "" {
+		return errors.New("image request: prompt is required")
+	}
+
+	if format := r.GetImageResponseFormat(); format != nil {
+		if !format.Quality.Valid() {
+			return fmt.Errorf(
+				"image request: quality must be auto, low, medium or high, got %q",
+				format.Quality,
+			)
+		}
+
+		if format.Size != "" && format.AspectRatio != "" {
+			return errors.New("image request: size and aspect ratio are mutually exclusive")
+		}
+	}
+
+	sources, masks := 0, 0
+	for mi, message := range r.Messages {
+		if message == nil || message.Role != RoleUser {
+			continue
+		}
+
+		for ci, content := range message.Contents {
+			media, ok := content.(*MediaContent)
+			if !ok {
+				continue
+			}
+
+			if media == nil {
+				return fmt.Errorf("image request: messages[%d].contents[%d]: media is nil", mi, ci)
+			}
+
+			if err := media.Validate(); err != nil {
+				return fmt.Errorf("image request: messages[%d].contents[%d]: %w", mi, ci, err)
+			}
+
+			switch {
+			case media.IsMask():
+				masks++
+			case media.MediaType.Image():
+				sources++
+			}
+		}
+	}
+
+	if masks > 0 && sources == 0 {
+		return errors.New("image request: mask requires at least one source image")
 	}
 
 	return nil

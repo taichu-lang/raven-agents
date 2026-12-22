@@ -27,7 +27,7 @@ func main() {
 		Catalog: &underlying.Catalog{
 			ID: "gpt-6-astra",
 		},
-	})
+	}, generative.NewStructuredOutputMiddleware())
 
 	name, format := underlying.WithTextOutputFormat[Entities]()
 	if format == nil {

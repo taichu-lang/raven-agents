@@ -55,81 +55,87 @@ type imageEditSource struct {
 	ImageURL string `json:"image_url"`
 }
 
-// GenerateImageStream generates or edits images via the images api. The stream emits partial previews (when
-// req.PartialImages > 0) followed by a terminal chunk carrying the final result. The request context is the
-// only deadline: the call routinely takes 30-90s before the first response byte.
-func (p *Provider) GenImageStream(
+// GenerateImage generates or edits images via the images api with a blocking request: the response is a
+// single JSON document holding every image.
+func (p *Provider) generateImage(
 	ctx context.Context,
-	req *underlying.ImageRequest,
-) (underlying.ImageStream, error) {
-	resp, edit, err := p.sendImageRequest(ctx, req, true)
-	if err != nil {
-		return nil, err
-	}
+	req *underlying.GenerateRequest,
+) underlying.ResponseStream {
+	return func(yield func(*underlying.ResponseChunk, error) bool) {
+		resp, _, err := p.sendImageRequest(ctx, req)
+		if err != nil {
+			yield(nil, err)
+			return
+		}
+		defer resp.Body.Close()
 
-	if edit {
-		return p.streamEdits(resp, req.Format), nil
-	}
+		t1 := time.Now()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			yield(nil, fmt.Errorf("failed to read response body, %w", err))
+			return
+		}
+		d1 := time.Since(t1)
+		p.logger.Debug("generateImage::read body", "duration", d1.Milliseconds())
 
-	return p.streamGenerations(resp, req.Format), nil
-}
+		var response openai.ImagesResponse
+		t2 := time.Now()
+		if err := json.Unmarshal(body, &response); err != nil {
+			yield(nil, fmt.Errorf("decode image generation response: %w", err))
+			return
+		}
+		d2 := time.Since(t2)
+		p.logger.Debug("generateImage::unmarshal", "duration", d2.Milliseconds())
 
-// GenerateImage generates or edits images via the images api with a blocking (non-streaming) request: the
-// response is a single JSON document holding every image. req.PartialImages is ignored because previews only
-// exist in streaming mode.
-func (p *Provider) GenImage(
-	ctx context.Context,
-	req *underlying.ImageRequest,
-) (*underlying.ImageResult, error) {
-	resp, _, err := p.sendImageRequest(ctx, req, false)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
+		fallback := underlying.ImageFormat("")
+		if format := req.GetImageResponseFormat(); format != nil {
+			fallback = format.Format
+		}
 
-	t1 := time.Now()
-	body, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("failed to read response body, %w", err)
-	}
-	d1 := time.Since(t1)
-	p.logger.Debug("GenImage::read body", "duration", d1.Milliseconds())
+		contents := make(underlying.MessageContents, 0, len(response.Data))
+		for _, item := range response.Data {
+			if item.B64JSON == "" {
+				if item.URL != "" {
+					contents = append(contents, &underlying.MediaContent{
+						MediaType: mediaTypeFromFormat(string(response.OutputFormat)),
+						URI:       item.URL,
+					})
+				}
 
-	var response openai.ImagesResponse
-	t2 := time.Now()
-	if err := json.Unmarshal(body, &response); err != nil {
-		return nil, fmt.Errorf("decode image generation response: %w", err)
-	}
-	d2 := time.Since(t2)
-	p.logger.Debug("GenImage::unmarshal", "duration", d2.Milliseconds())
-
-	result := &underlying.ImageResult{Images: make([]*underlying.MediaContent, 0, len(response.Data))}
-	for _, item := range response.Data {
-		if item.B64JSON == "" {
-			if item.URL != "" {
-				result.Images = append(result.Images, &underlying.MediaContent{
-					MediaType: mediaTypeFromFormat(string(response.OutputFormat)),
-					URI:       item.URL,
-				})
+				continue
 			}
 
-			continue
+			image, err := decodeImage(item.B64JSON, string(response.OutputFormat), fallback)
+			if err != nil {
+				yield(nil, err)
+				return
+			}
+
+			contents = append(contents, image)
 		}
 
-		image, err := decodeImage(item.B64JSON, string(response.OutputFormat), req.Format)
-		if err != nil {
-			return nil, err
+		if len(contents) == 0 {
+			yield(nil, errors.New("image generation response contains no image"))
+			return
 		}
 
-		result.Images = append(result.Images, image)
-	}
+		if usage := imageUsageFrom(response.Usage); usage != nil {
+			if !yield(&underlying.ResponseChunk{
+				Type:     underlying.ResponseChunkTypeUsage,
+				Role:     underlying.RoleAssistant,
+				Contents: underlying.MessageContents{usage},
+			}, nil) {
+				return
+			}
+		}
 
-	if len(result.Images) == 0 {
-		return nil, errors.New("image generation response contains no image")
+		message := underlying.NewMessage(underlying.RoleAssistant, contents)
+		yield(&underlying.ResponseChunk{
+			Message:      *message,
+			Type:         underlying.ResponseChunkTypeFinal,
+			FinishReason: underlying.FinishReasonDone,
+		}, nil)
 	}
-
-	result.Usage = imageUsageFrom(response.Usage)
-	return result, nil
 }
 
 // imageUsageFrom splits the usage into text and image, nil when none is reported. Only the details are read:
@@ -157,28 +163,12 @@ func imageUsageFrom(usage openai.ImagesResponseUsage) *underlying.UsageContent {
 	return result
 }
 
-// streamImageUsageFrom converts the usage of a completed event from its raw JSON: the event types of the SDK
-// lack the output details that the blocking response has.
-func streamImageUsageFrom(raw string) (*underlying.UsageContent, error) {
-	if raw == "" {
-		return nil, nil
-	}
-
-	var usage openai.ImagesResponseUsage
-	if err := json.Unmarshal([]byte(raw), &usage); err != nil {
-		return nil, fmt.Errorf("decode image usage: %w", err)
-	}
-
-	return imageUsageFrom(usage), nil
-}
-
 // sendImageRequest validates the request, posts it to the generations or edits endpoint, and returns the
 // response with a 200 status; the caller owns closing the body. The bool reports whether the edits endpoint
 // was used.
 func (p *Provider) sendImageRequest(
 	ctx context.Context,
-	req *underlying.ImageRequest,
-	stream bool,
+	req *underlying.GenerateRequest,
 ) (*http.Response, bool, error) {
 	size, err := resolveImageRequest(req, p.options.Catalog.ID)
 	if err != nil {
@@ -190,7 +180,7 @@ func (p *Provider) sendImageRequest(
 		return nil, false, err
 	}
 
-	body, edit, err := p.buildImageRequestBody(req, size, stream)
+	body, edit, err := p.buildImageRequestBody(req, size)
 	if err != nil {
 		return nil, false, err
 	}
@@ -207,11 +197,7 @@ func (p *Provider) sendImageRequest(
 
 	request.Header.Set("Content-Type", "application/json")
 	request.Header.Set("Authorization", "Bearer "+p.options.ApiKey)
-	if stream {
-		request.Header.Set("Accept", "text/event-stream")
-	} else {
-		request.Header.Set("Accept", "application/json")
-	}
+	request.Header.Set("Accept", "application/json")
 
 	p.logger.Debug(
 		"request body of image generation",
@@ -243,48 +229,45 @@ func (p *Provider) sendImageRequest(
 	return resp, edit, nil
 }
 
-// buildImageRequestBody assembles the wire body and reports whether the edits
-// endpoint is required.
+// buildImageRequestBody assembles the wire body and reports whether the edits endpoint is required.
 func (p *Provider) buildImageRequestBody(
-	req *underlying.ImageRequest,
+	req *underlying.GenerateRequest,
 	size string,
-	stream bool,
 ) ([]byte, bool, error) {
-	partialImages := 0
-	if stream {
-		partialImages = req.PartialImages
+	format := req.GetImageResponseFormat()
+	var quality underlying.ImageQuality
+	var outputFormat underlying.ImageFormat
+	if format != nil {
+		quality = format.Quality
+		outputFormat = format.Format
 	}
 
 	base := imageBaseRequest{
-		Model:         p.modelID(),
-		Prompt:        req.Prompt,
-		N:             req.Count,
-		Size:          size,
-		Quality:       string(req.Quality),
-		Complexity:    imageComplexity(p.options.Catalog.ID, req.Quality),
-		Background:    string(req.Background),
-		OutputFormat:  string(req.Format),
-		Moderation:    req.Moderation,
-		Stream:        stream,
-		PartialImages: partialImages,
+		Model:        p.modelID(),
+		Prompt:       req.ImagePrompt(),
+		Size:         size,
+		Quality:      string(quality),
+		Complexity:   imageComplexity(p.options.Catalog.ID, quality),
+		OutputFormat: string(outputFormat),
 	}
 
-	edit := len(req.Images) > 0
+	sources, mask := req.Images()
+	edit := len(sources) > 0
 	var body []byte
 	var err error
 	if edit {
 		editReq := imageEditRequest{
 			imageBaseRequest: base,
-			Images:           make([]imageEditSource, 0, len(req.Images)),
+			Images:           make([]imageEditSource, 0, len(sources)),
 		}
 
-		for _, src := range req.Images {
+		for _, src := range sources {
 			imageURI := src.ImageURI()
 			editReq.Images = append(editReq.Images, imageEditSource{ImageURL: imageURI})
 		}
 
-		if req.Mask != nil {
-			maskURL := req.Mask.ImageURI()
+		if mask != nil {
+			maskURL := mask.ImageURI()
 			editReq.Mask = imageEditSource{ImageURL: maskURL}
 		}
 
@@ -298,137 +281,6 @@ func (p *Provider) buildImageRequestBody(
 	}
 
 	return body, edit, nil
-}
-
-// streamGenerations converts the generations SSE events into image chunks. The terminal chunk carries the
-// aggregated result; usage comes from the last completed event.
-func (p *Provider) streamGenerations(
-	resp *http.Response,
-	fallback underlying.ImageFormat,
-) underlying.ImageStream {
-	return func(yield func(*underlying.ImageChunk, error) bool) {
-		defer resp.Body.Close()
-
-		result := &underlying.ImageResult{Images: make([]*underlying.MediaContent, 0)}
-		for frame, err := range sseFrames(resp.Body) {
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-
-			var event openai.ImageGenStreamEventUnion
-			if err := json.Unmarshal(frame.Data, &event); err != nil {
-				yield(nil, fmt.Errorf("decode image generation event: %w", err))
-				return
-			}
-
-			switch variant := event.AsAny().(type) {
-			case openai.ImageGenPartialImageEvent:
-				chunk, err := partialImageChunk(variant.B64JSON, variant.PartialImageIndex, string(variant.OutputFormat), fallback)
-				if err != nil {
-					yield(nil, err)
-					return
-				}
-
-				if !yield(chunk, nil) {
-					return
-				}
-
-			case openai.ImageGenCompletedEvent:
-				image, err := decodeImage(variant.B64JSON, string(variant.OutputFormat), fallback)
-				if err != nil {
-					yield(nil, err)
-					return
-				}
-
-				result.Images = append(result.Images, image)
-				result.Usage, err = streamImageUsageFrom(variant.Usage.RawJSON())
-				if err != nil {
-					yield(nil, err)
-					return
-				}
-			}
-		}
-
-		if len(result.Images) == 0 {
-			yield(nil, errors.New("image generation stream completed without any image"))
-			return
-		}
-
-		yield(&underlying.ImageChunk{Result: result}, nil)
-	}
-}
-
-// streamEdits mirrors streamGenerations for the edits event union.
-func (p *Provider) streamEdits(
-	resp *http.Response,
-	fallback underlying.ImageFormat,
-) underlying.ImageStream {
-	return func(yield func(*underlying.ImageChunk, error) bool) {
-		defer resp.Body.Close()
-
-		result := &underlying.ImageResult{Images: make([]*underlying.MediaContent, 0)}
-		for frame, err := range sseFrames(resp.Body) {
-			if err != nil {
-				yield(nil, err)
-				return
-			}
-
-			var event openai.ImageEditStreamEventUnion
-			if err := json.Unmarshal(frame.Data, &event); err != nil {
-				yield(nil, fmt.Errorf("decode image edit event: %w", err))
-				return
-			}
-
-			switch variant := event.AsAny().(type) {
-			case openai.ImageEditPartialImageEvent:
-				chunk, err := partialImageChunk(variant.B64JSON, variant.PartialImageIndex, string(variant.OutputFormat), fallback)
-				if err != nil {
-					yield(nil, err)
-					return
-				}
-
-				if !yield(chunk, nil) {
-					return
-				}
-
-			case openai.ImageEditCompletedEvent:
-				image, err := decodeImage(variant.B64JSON, string(variant.OutputFormat), fallback)
-				if err != nil {
-					yield(nil, err)
-					return
-				}
-
-				result.Images = append(result.Images, image)
-				result.Usage, err = streamImageUsageFrom(variant.Usage.RawJSON())
-				if err != nil {
-					yield(nil, err)
-					return
-				}
-			}
-		}
-
-		if len(result.Images) == 0 {
-			yield(nil, errors.New("image edit stream completed without any image"))
-			return
-		}
-
-		yield(&underlying.ImageChunk{Result: result}, nil)
-	}
-}
-
-func partialImageChunk(
-	b64 string,
-	index int64,
-	format string,
-	fallback underlying.ImageFormat,
-) (*underlying.ImageChunk, error) {
-	image, err := decodeImage(b64, format, fallback)
-	if err != nil {
-		return nil, err
-	}
-
-	return &underlying.ImageChunk{Index: int(index), PartialImage: image}, nil
 }
 
 func decodeImage(b64 string, format string, fallback underlying.ImageFormat) (*underlying.MediaContent, error) {
@@ -514,39 +366,41 @@ func imageComplexity(model string, quality underlying.ImageQuality) string {
 // resolveImageRequest applies the OpenAI-specific rules on top of the generic invariants and returns the size
 // to send. Aspect ratios are mapped onto the sizes of the quality tier because the images api reasons in
 // pixels. With neither a size nor an aspect ratio, the model picks the size.
-func resolveImageRequest(req *underlying.ImageRequest, model string) (string, error) {
-	if err := req.Validate(); err != nil {
+func resolveImageRequest(req *underlying.GenerateRequest, model string) (string, error) {
+	if err := req.ValidateImage(); err != nil {
 		return "", err
 	}
 
-	if req.Count < 0 || req.Count > 10 {
-		return "", fmt.Errorf("image request: count must be between 0 and 10, got %d", req.Count)
+	var size, ratio string
+	var quality underlying.ImageQuality
+	if format := req.GetImageResponseFormat(); format != nil {
+		size, ratio, quality = format.Size, format.AspectRatio, format.Quality
 	}
 
-	size := req.Size
 	switch {
-	case size == "" && req.AspectRatio == "":
+	case size == "" && ratio == "":
 	case size != "":
 		if size != underlying.ImageSizeAuto && !imageSizePattern.MatchString(size) {
 			return "", fmt.Errorf("image request: size must be \"auto\" or \"WxH\", got %q", size)
 		}
 	default:
 		var ok bool
-		size, ok = imageSizesFor(model, req.Quality)[req.AspectRatio]
+		size, ok = imageSizesFor(model, quality)[ratio]
 		if !ok {
 			return "", fmt.Errorf(
 				"image request: unsupported aspect ratio %q; set size explicitly",
-				req.AspectRatio,
+				ratio,
 			)
 		}
 	}
 
-	if len(req.Images) > 16 {
-		return "", fmt.Errorf("image request: at most 16 source images, got %d", len(req.Images))
+	sources, mask := req.Images()
+	if len(sources) > 16 {
+		return "", fmt.Errorf("image request: at most 16 source images, got %d", len(sources))
 	}
 
-	if req.Mask != nil && req.Mask.MediaType != underlying.MediaTypeImagePNG {
-		return "", fmt.Errorf("image request: mask must be a png image, got %q", req.Mask.MediaType)
+	if mask != nil && mask.MediaType != underlying.MediaTypeImagePNG {
+		return "", fmt.Errorf("image request: mask must be a png image, got %q", mask.MediaType)
 	}
 
 	return size, nil
