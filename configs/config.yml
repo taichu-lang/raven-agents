@@ -49,7 +49,7 @@ default_image_model: "gpt-image-2.6-flare"
 providers:
   - name: qwen
     api_key: "${RAVEN_APIKEY}"
-    chat_url: "${RAVEN_API}"
+    base_url: "${RAVEN_API}"
 
 store:
   postgres:
@@ -106,13 +106,18 @@ prompt:
       {{.UserInput}}
 
 # Image model of the image_generation tool when the user has no preference; any catalog model whose output
-# modality is image, ex: gpt-image-2. Its provider must declare the image endpoints, ex:
+# modality is image, ex: gpt-image-2. Its provider must be declared, ex:
 #   providers:
 #     - name: openai
 #       api_key: "${OPENAI_API_KEY}"
-#       chat_url: "https://api.openai.com/v1/responses"
-#       image_gen_url: "https://api.openai.com/v1/images/generations"
-#       image_edit_url: "https://api.openai.com/v1/images/edits"
+#       base_url: "https://api.openai.com"
+#       # Optional apis, by default the lab of the model decides:
+#       text_protocol: responses # responses | messages | interactions
+#       image_protocol: images # images | interactions
+#       # Optional resource paths under base_url, with their defaults:
+#       text_path: "/v1/responses"
+#       image_gen_path: "/v1/images/generations"
+#       image_edit_path: "/v1/images/edits"
 # default_image_model: gpt-image-2
 
 # Media library (optional): uploads and generated images, stored in a S3 bucket. Required by the image

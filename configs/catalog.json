@@ -116,7 +116,7 @@
       "output": ["text"]
     },
     "limit": { "context": 1000000, "output": 131072 },
-    "protocols": ["responses", "claude"],
+    "protocols": ["responses", "messages"],
     "lab": "qwen"
   },
   {

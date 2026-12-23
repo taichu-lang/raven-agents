@@ -1,6 +1,10 @@
 package domain
 
 import (
+	"errors"
+	"strings"
+
+	"github.com/taichu-lang/raven-agents/agent"
 	"github.com/taichu-lang/raven-agents/agent/skill"
 	"github.com/taichu-lang/raven-agents/generative/underlying"
 )
@@ -58,6 +62,63 @@ type ChatRequest struct {
 
 	// Resume answers the question a paused text turn asked, in place of a new message.
 	Resume *Resumption `json:"resume,omitzero"`
+}
+
+// ToImageRequest transforms an image turn into the request of the image model. The media are the resolved
+// references of ImageParams.Primary, Attachments and ImageParams.Mask; primary and mask are nil when absent.
+//
+// The primary image goes first, as the mask applies to the first image, then the attachments as references.
+// Without any image the request creates a new one, a square by default; an edit leaves the aspect ratio to the
+// model, so that the source image is not reframed.
+func (r *ChatRequest) ToImageRequest(
+	primary *underlying.MediaContent,
+	attachments []*underlying.MediaContent,
+	mask *underlying.MediaContent,
+) (*underlying.GenerateRequest, error) {
+	contents := underlying.MessageContents{underlying.NewTextContent(strings.TrimSpace(r.Prompt))}
+	if primary != nil {
+		if !primary.MediaType.Image() {
+			return nil, errors.New("the primary media must be an image")
+		}
+
+		contents = append(contents, primary)
+	}
+
+	for _, attachment := range attachments {
+		if !attachment.MediaType.Image() {
+			return nil, errors.New("only images can be attached in image mode")
+		}
+
+		contents = append(contents, attachment)
+	}
+
+	if mask != nil {
+		if primary == nil {
+			return nil, errors.New("mask image needs a primary image")
+		}
+
+		if mask.MediaType != underlying.MediaTypeImagePNG {
+			return nil, errors.New("mask image must be a png")
+		}
+
+		marked := *mask
+		marked.Metadata = &underlying.MediaMetadata{ReferenceType: underlying.MediaReferenceMask}
+		contents = append(contents, &marked)
+	}
+
+	aspectRatio := r.ImageParams.AspectRatio
+	if aspectRatio == "" && primary == nil && len(attachments) == 0 {
+		aspectRatio = agent.ImageAspectRatioSquare
+	}
+
+	return &underlying.GenerateRequest{
+		Messages: []*underlying.Message{underlying.NewMessage(underlying.RoleUser, contents)},
+		ResponseFormat: []*underlying.ResponseFormat{{
+			Type:        underlying.ResponseFormatImage,
+			AspectRatio: aspectRatio,
+			Quality:     r.ImageParams.Quality,
+		}},
+	}, nil
 }
 
 // ChatEvent is one frame of the chat stream. It is the only shape the client sees, the internal

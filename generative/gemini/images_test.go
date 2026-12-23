@@ -356,20 +356,6 @@ func TestImageFailures(t *testing.T) {
 	}
 }
 
-// The image endpoint stands on its own: a provider may serve images without text.
-func TestImageEndpoint(t *testing.T) {
-	provider, requests := testImageServer(t, imageResponse)
-	options := *provider.options
-	options.ImageGenURL = options.ChatURL
-	options.ChatURL = "https://gw.example/v1/responses"
-
-	runImage(t, NewProvider(&options), imageRequest("p", nil))
-
-	if len(*requests) != 1 {
-		t.Fatalf("got %d requests, want 1", len(*requests))
-	}
-}
-
 func TestGenerateDispatchesByModelKind(t *testing.T) {
 	t.Run("text model rejects image response format", func(t *testing.T) {
 		provider, _ := testServer(t, "application/json")

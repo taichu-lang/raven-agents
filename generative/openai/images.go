@@ -185,9 +185,9 @@ func (p *Provider) sendImageRequest(
 		return nil, false, err
 	}
 
-	url := p.options.ImageGenURL
+	url := p.endpoint(p.options.ImageGenPath, defaultImageGenPath)
 	if edit {
-		url = p.options.ImageEditURL
+		url = p.endpoint(p.options.ImageEditPath, defaultImageEditPath)
 	}
 
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))

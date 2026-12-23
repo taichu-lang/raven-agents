@@ -162,7 +162,7 @@ request with 400.
 
 - Image models are catalog entries with `modalities.output: ["image"]` and `image_streaming`. `/models` returns all
   models; the client filters them by mode.
-- `ModelProvider.image_gen_url` / `image_edit_url` are filled into the provider options by the router.
+- `ModelProvider.base_url` and the optional `image_gen_path` / `image_edit_path` are filled into the provider options by the router.
 - `default_image_model`: the image model of the chat mode tool when the user has no preference.
 - `media`: MinIO connection, bucket, signing key, upload limit. Without it, image mode, the image tool and
   attachments are disabled.

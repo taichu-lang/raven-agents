@@ -57,7 +57,7 @@ func testServer(t *testing.T, contentType string, responses ...string) (*Provide
 	return NewProvider(&underlying.ProviderOptions{
 		ApiKey:       "key",
 		Instructions: "Be brief.",
-		ChatURL:      server.URL + "/gateway/v1beta/interactions",
+		BaseURL:      server.URL + "/gateway",
 		Catalog:      &underlying.Catalog{ID: "gemini-4-argon", Lab: underlying.LabGoogle, Reasoning: true},
 	}), &requests
 }
@@ -327,23 +327,4 @@ func TestRequestBody(t *testing.T) {
 			{"type":"function_result","call_id":"c1","name":"weather","result":"sunny","is_error":true}
 		]
 	}`)
-}
-
-func TestSplitChatURL(t *testing.T) {
-	for chatURL, want := range map[string][2]string{
-		"":                                     {"https://generativelanguage.googleapis.com", "v1beta"},
-		"https://gw.example/v1/interactions/":  {"https://gw.example", "v1"},
-		"https://gw.example/a/v1/interactions": {"https://gw.example/a", "v1"},
-	} {
-		server, version, err := splitChatURL(chatURL)
-		if err != nil || server != want[0] || version != want[1] {
-			t.Errorf("%q split into %q, %q, %v", chatURL, server, version, err)
-		}
-	}
-
-	for _, chatURL := range []string{"https://gw.example/v1/responses", "https://gw.example/interactions"} {
-		if _, _, err := splitChatURL(chatURL); err == nil {
-			t.Errorf("%q was accepted", chatURL)
-		}
-	}
 }

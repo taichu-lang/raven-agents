@@ -39,7 +39,7 @@ func newTestFuncTool[In any](t *testing.T, name, description string) tool.FuncTo
 func TestToolSearchRenderedAsNativeTool(t *testing.T) {
 	p := &Provider{
 		options: &underlying.ProviderOptions{
-			ChatURL: "https://example.invalid",
+			BaseURL: "https://example.invalid",
 			Catalog: &underlying.Catalog{
 				ID: "gpt-4.1",
 			},
@@ -104,7 +104,7 @@ func TestToolSearchRenderedAsNativeTool(t *testing.T) {
 func TestToolSearchCallAndOutputTravelAsTopLevelItems(t *testing.T) {
 	p := &Provider{
 		options: &underlying.ProviderOptions{
-			ChatURL: "https://example.invalid",
+			BaseURL: "https://example.invalid",
 			Catalog: &underlying.Catalog{
 				ID: "gpt-4.1",
 			},

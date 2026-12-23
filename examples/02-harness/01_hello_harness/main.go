@@ -38,7 +38,7 @@ func main() {
 		Name: "hello-harness",
 		Generator: &underlying.ProviderOptions{
 			ApiKey:       os.Getenv("RAVEN_APIKEY"),
-			ChatURL:      os.Getenv("RAVEN_API"),
+			BaseURL:      os.Getenv("RAVEN_API"),
 			Instructions: "You are a helpful assistant!",
 			Catalog: &underlying.Catalog{
 				ID: "qwen3.8-flash",

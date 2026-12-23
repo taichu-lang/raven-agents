@@ -113,8 +113,8 @@ type ImageSource struct {
 | Extra | 合并 body | generationConfig | body | parameters | form |
 
 Gemini 适配在 `generative/gemini/images.go`，走 Interactions API（与文本相同），生成和编辑共用一个 endpoint：
-取 `ImageGenURL`，为空时取 `ChatURL`，不使用 `ImageEditURL`。`ImageRequest.Mask` 以全透明像素表示可编辑区域，
-发送前转换为 Gemini 要求的黑白图（白色可编辑）。思考过程中的草图不作为结果返回。
+`BaseURL` 下的 `/v1beta/interactions`，由 SDK 拼接，不使用 `ImageGenPath`、`ImageEditPath`。
+`ImageRequest.Mask` 以全透明像素表示可编辑区域，发送前转换为 Gemini 要求的黑白图（白色可编辑）。思考过程中的草图不作为结果返回。
 
 ## Quality 档位
 

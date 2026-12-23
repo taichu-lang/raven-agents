@@ -23,9 +23,8 @@ func main() {
 
 	ctx := context.Background()
 	provider := openai.NewProvider(&underlying.ProviderOptions{
-		ApiKey:       os.Getenv("OPENAI_APIKEY"),
-		ImageGenURL:  fmt.Sprintf("%s/v1/images/generations", os.Getenv("OPENAI_API")),
-		ImageEditURL: fmt.Sprintf("%s/v1/images/edits", os.Getenv("OPENAI_API")),
+		ApiKey:  os.Getenv("OPENAI_APIKEY"),
+		BaseURL: os.Getenv("OPENAI_API"),
 		Catalog: &underlying.Catalog{
 			ID: "gpt-image-2.5-flare",
 			Modalities: underlying.Modalities{
@@ -76,7 +75,7 @@ func main() {
 	// Feed the result back to a chat model as vision input.
 	vision := generative.NewRunner(&underlying.ProviderOptions{
 		ApiKey:  os.Getenv("OPENAI_APIKEY"),
-		ChatURL: fmt.Sprintf("%s/v1/responses", os.Getenv("OPENAI_API")),
+		BaseURL: os.Getenv("OPENAI_API"),
 		Catalog: &underlying.Catalog{ID: "gpt-6-astra"},
 	})
 	feedbackContents := underlying.MessageContents{

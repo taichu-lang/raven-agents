@@ -135,7 +135,7 @@ func main() {
 		ConversationID: uuid.NewString(),
 		Generator: &underlying.ProviderOptions{
 			ApiKey:  os.Getenv("OPENAI_APIKEY"),
-			ChatURL: fmt.Sprintf("%s/v1/responses", os.Getenv("OPENAI_API")),
+			BaseURL: os.Getenv("OPENAI_API"),
 			Instructions: "You are a helpful assistant. Tools you need may not be in your tool " +
 				"list: discover them with a tool search first, then call them by name.",
 			Catalog: &underlying.Catalog{

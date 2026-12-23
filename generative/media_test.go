@@ -169,22 +169,3 @@ func TestMediaMiddlewareRendersDocuments(t *testing.T) {
 		t.Fatalf("unexpected contents without pdf input %q", got)
 	}
 }
-
-// A follow-up refines the image the model produced last; the user's own images are not generated ones.
-func TestLatestGeneratedImage(t *testing.T) {
-	messages := []*underlying.Message{
-		text(underlying.RoleUser, "a cat"),
-		assistant("med_old"),
-		assistant("med_new"),
-		text(underlying.RoleUser, "a dog", reference("med_up")),
-	}
-
-	images := LatestGeneratedImage(messages)
-	if len(images) != 1 || images[0].URI != reference("med_new").URI {
-		t.Fatalf("unexpected images %+v", images)
-	}
-
-	if images := LatestGeneratedImage(messages[:1]); len(images) != 0 {
-		t.Fatalf("expected no image, got %+v", images)
-	}
-}

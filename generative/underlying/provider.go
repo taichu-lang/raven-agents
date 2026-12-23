@@ -17,14 +17,19 @@ type ResponseStream = iter.Seq2[*ResponseChunk, error]
 type Protocol string
 
 const (
-	// ProtocolCompletion represents OpenAI completion api, endpoint is '/v1/chat/completions'.
-	ProtocolCompletion Protocol = "completion"
-
 	// ProtocolResponses represents OpenAI responses api, endpoint is '/v1/responses'.
 	ProtocolResponses Protocol = "responses"
 
-	// ProtocolClaude represents Claude message api, endpoint is '/v1/messages'.
-	ProtocolClaude Protocol = "claude"
+	// ProtocolMessages represents Claude messages api, endpoint is '/v1/messages'.
+	ProtocolMessages Protocol = "messages"
+
+	// ProtocolImages represents OpenAI images api, endpoints are '/v1/images/generations' and
+	// '/v1/images/edits'.
+	ProtocolImages Protocol = "images"
+
+	// ProtocolInteractions represents Gemini interactions api for both text and images, endpoint is
+	// '/v1beta/interactions'.
+	ProtocolInteractions Protocol = "interactions"
 )
 
 // ToolSearchToolName is the broadcast name of the tool search entry (name as protocol): an adapter that
@@ -42,16 +47,26 @@ type ProviderOptions struct {
 	Instructions string   `yaml:"instructions,omitzero" json:"instructions,omitzero"`
 	Catalog      *Catalog `yaml:"catalog"               json:"catalog"`
 
-	// ChatURL is the full endpoint used for text generation, ex: https://api.openai.com/v1/responses, or
-	// https://generativelanguage.googleapis.com/v1beta/interactions for the models of Google.
-	ChatURL string `yaml:"chat_url,omitzero"       json:"chat_url,omitzero"`
-	// ImageGenURL is used for image generation, ex: https://api.openai.com/v1/images/generations. The models of
-	// Google generate and edit images at this one endpoint, which defaults to ChatURL.
-	ImageGenURL string `yaml:"image_gen_url,omitzero"  json:"image_gen_url,omitzero"`
-	// ImageEditURL is used for image editing, ex: https://api.openai.com/v1/images/edits
-	ImageEditURL string `yaml:"image_edit_url,omitzero" json:"image_edit_url,omitzero"`
+	// Protocol is the api the provider speaks. When empty, the lab of the model decides, see
+	// generative.NewProvider.
+	Protocol Protocol `yaml:"protocol,omitzero" json:"protocol,omitzero"`
+
+	// BaseURL is the root of the api without the version, ex: https://api.openai.com, https://api.anthropic.com
+	// or https://generativelanguage.googleapis.com. It may carry a path prefix, ex: https://gw.example/api.
+	BaseURL string `yaml:"base_url" json:"base_url"`
+
+	// The resource paths under BaseURL, only used by ProtocolResponses and ProtocolImages. The other protocols
+	// have fixed ones, built by their SDKs.
+
+	// TextPath is used for text generation, /v1/responses by default.
+	TextPath string `yaml:"text_path,omitzero"       json:"text_path,omitzero"`
+	// ImageGenPath is used for image generation, /v1/images/generations by default.
+	ImageGenPath string `yaml:"image_gen_path,omitzero"  json:"image_gen_path,omitzero"`
+	// ImageEditPath is used for image editing, /v1/images/edits by default.
+	ImageEditPath string `yaml:"image_edit_path,omitzero" json:"image_edit_path,omitzero"`
+
 	// Alias is the model id used in the backend provider.
-	Alias string `yaml:"alias,omitempty"         json:"alias,omitzero"`
+	Alias string `yaml:"alias,omitempty" json:"alias,omitzero"`
 }
 
 func (p *ProviderOptions) Validate() error {

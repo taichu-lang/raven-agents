@@ -77,7 +77,7 @@ func customTool() {
 		Name: "harness-function",
 		Generator: &underlying.ProviderOptions{
 			ApiKey:  os.Getenv("OPENAI_APIKEY"),
-			ChatURL: fmt.Sprintf("%s/v1/responses", os.Getenv("OPENAI_API")),
+			BaseURL: os.Getenv("OPENAI_API"),
 			Instructions: `
 		You are a travel assistant. When users ask travel-related questions, please follow this workflow:
 
@@ -133,7 +133,7 @@ func builtExecCommand() {
 		Name: "builtin-function",
 		Generator: &underlying.ProviderOptions{
 			ApiKey:       os.Getenv("OPENAI_APIKEY"),
-			ChatURL:      fmt.Sprintf("%s/v1/responses", os.Getenv("OPENAI_API")),
+			BaseURL:      os.Getenv("OPENAI_API"),
 			Instructions: `You're a helpful assistant.`,
 			Catalog: &underlying.Catalog{
 				ID: "glm-5.3",

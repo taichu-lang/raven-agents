@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"strings"
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
@@ -16,9 +15,6 @@ import (
 // defaultMaxTokens is used when the catalog does not declare an output limit; the messages api requires
 // max_tokens.
 const defaultMaxTokens = 8192
-
-// messagesPathSuffix is the endpoint the SDK appends to the base url on its own.
-const messagesPathSuffix = "/v1/messages"
 
 // Provider implements underlying.Provider with the Claude messages api. Only text generation is supported.
 type Provider struct {
@@ -31,14 +27,14 @@ var _ underlying.Provider = (*Provider)(nil)
 
 func NewProvider(options *underlying.ProviderOptions) *Provider {
 	opts := []option.RequestOption{
+		// The credentials of the environment must not reach the base url of the options.
+		option.WithoutEnvironmentDefaults(),
 		option.WithAPIKey(options.ApiKey),
 		option.WithHTTPClient(util.StreamClient),
 	}
 
-	// ChatURL is the full endpoint (ex: https://api.anthropic.com/v1/messages), while the SDK expects the base
-	// url and appends the endpoint path itself.
-	if options.ChatURL != "" {
-		opts = append(opts, option.WithBaseURL(strings.TrimSuffix(options.ChatURL, messagesPathSuffix)))
+	if options.BaseURL != "" {
+		opts = append(opts, option.WithBaseURL(options.BaseURL))
 	}
 
 	return &Provider{

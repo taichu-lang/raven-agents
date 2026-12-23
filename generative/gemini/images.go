@@ -59,14 +59,9 @@ func (p *Provider) createImage(
 	ctx context.Context,
 	params *interactions.CreateModelInteraction,
 ) (underlying.MessageContents, *underlying.UsageContent, error) {
-	if p.imageErr != nil {
-		p.logger.Error("invalid provider options", "err", p.imageErr)
-		return nil, nil, p.imageErr
-	}
-
 	p.logger.Debug("request of image generation", "model", params.Model)
 
-	response, err := p.imageClient.Create(ctx, operations.CreateInteractionRequest{
+	response, err := p.client.Create(ctx, operations.CreateInteractionRequest{
 		Body: operations.NewCreateInteractionRequestBody(*params),
 	})
 	if err != nil {

@@ -69,8 +69,8 @@
 
 ```sh
 export RAVEN_APIKEY=<your-api-key>
-export RAVEN_API=<responses-api-endpoint>   # 必须兼容 OpenAI Responses API，
-                                            # 例如 https://api.openai.com/v1/responses
+export RAVEN_API=<api-base-url>   # API 的 base url，必须兼容 OpenAI Responses API，
+                                  # 例如 https://api.openai.com
 ```
 
 ### 2. 配置数据库
@@ -229,7 +229,7 @@ export RAVEN_MEDIA_SIGNING_KEY=$(openssl rand -base64 32)
 
 ```sh
 export OPENAI_APIKEY=<your-api-key>
-export OPENAI_API=<responses-api-endpoint>   # 例如 https://api.openai.com/v1/responses
+export OPENAI_API=<api-base-url>   # 例如 https://api.openai.com
 ```
 
 ### 01 — 入门（LLM Runner）

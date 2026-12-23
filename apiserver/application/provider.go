@@ -36,13 +36,15 @@ func (r *DefaultProviderRouter) Pick(_ context.Context, model string) *underlyin
 	for _, p := range r.cfg.Providers {
 		if underlying.Lab(p.Name) == catalog.Lab {
 			return &underlying.ProviderOptions{
-				ApiKey:       p.ApiKey,
-				ChatURL:      p.ChatURL,
-				ImageGenURL:  p.ImageGenURL,
-				ImageEditURL: p.ImageEditURL,
-				Instructions: r.cfg.Instructions,
-				Catalog:      catalog,
-				Alias:        p.GetAlias(model),
+				ApiKey:        p.ApiKey,
+				Protocol:      p.GetProtocol(catalog.Kind()),
+				BaseURL:       p.BaseURL,
+				TextPath:      p.TextPath,
+				ImageGenPath:  p.ImageGenPath,
+				ImageEditPath: p.ImageEditPath,
+				Instructions:  r.cfg.Instructions,
+				Catalog:       catalog,
+				Alias:         p.GetAlias(model),
 			}
 		}
 	}

@@ -383,32 +383,13 @@ func (s *ChatService) prepareProviderContext(
 	return context
 }
 
-// handleImageTurn runs one call of the image model. The image model reads the text as its prompt, so it is
-// passed as typed. The primary image goes first, as the mask applies to the first image, then the attachments
-// as references.
+// handleImageTurn runs one call of the image model: it resolves the media of the request, which must belong to
+// the user, and leaves the transformation to the request.
 func (s *ChatService) handleImageTurn(ctx context.Context, a *agent.Agent, req *domain.ChatRequest) error {
 	userID, _ := middlewares.UserIDFromContext(ctx)
-	input := &agent.ImageInput{
-		Prompt:      req.Prompt,
-		AspectRatio: req.ImageParams.AspectRatio,
-		Quality:     req.ImageParams.Quality,
-	}
-
-	if req.ImageParams.Primary != "" {
-		primary, err := s.media.Reference(ctx, userID, req.ImageParams.Primary)
-		if err != nil {
-			return err
-		}
-
-		if primary == nil {
-			return errors.New("primary image not found")
-		}
-
-		if !primary.MediaType.Image() {
-			return errors.New("the primary media must be an image")
-		}
-
-		input.Images = append(input.Images, primary)
+	primary, err := s.resolveImage(ctx, userID, "primary", req.ImageParams.Primary)
+	if err != nil {
+		return err
 	}
 
 	attachments, err := s.resolveAttachments(ctx, userID, req.Attachments)
@@ -416,33 +397,39 @@ func (s *ChatService) handleImageTurn(ctx context.Context, a *agent.Agent, req *
 		return err
 	}
 
-	for _, attachment := range attachments {
-		if !attachment.MediaType.Image() {
-			return errors.New("only images can be attached in image mode")
-		}
+	mask, err := s.resolveImage(ctx, userID, "mask", req.ImageParams.Mask)
+	if err != nil {
+		return err
 	}
 
-	input.Images = append(input.Images, attachments...)
-	if req.ImageParams.Mask != "" {
-		if req.ImageParams.Primary == "" {
-			return errors.New("mask image needs a primary image")
-		}
-
-		input.Mask, err = s.media.Reference(ctx, userID, req.ImageParams.Mask)
-		if err != nil {
-			return err
-		}
-
-		if input.Mask == nil {
-			return errors.New("mask image not found")
-		}
-
-		if input.Mask.MediaType != underlying.MediaTypeImagePNG {
-			return errors.New("mask image must be a png")
-		}
+	request, err := req.ToImageRequest(primary, attachments, mask)
+	if err != nil {
+		return err
 	}
 
-	return a.RunImage(ctx, input)
+	return a.RunImage(ctx, request)
+}
+
+// resolveImage turns the media id of an image param into a reference, nil when the param is left out.
+func (s *ChatService) resolveImage(
+	ctx context.Context,
+	userID int64,
+	param, mediaID string,
+) (*underlying.MediaContent, error) {
+	if mediaID == "" {
+		return nil, nil
+	}
+
+	reference, err := s.media.Reference(ctx, userID, mediaID)
+	if err != nil {
+		return nil, err
+	}
+
+	if reference == nil {
+		return nil, fmt.Errorf("%s image not found", param)
+	}
+
+	return reference, nil
 }
 
 // resolveAttachments turns the attached media ids into message references; each media must belong to the user.

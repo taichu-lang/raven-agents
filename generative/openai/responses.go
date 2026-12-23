@@ -10,11 +10,19 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/openai/openai-go/v3/packages/ssestream"
 	"github.com/openai/openai-go/v3/responses"
 	"github.com/taichu-lang/raven-agents/agent/util"
 	"github.com/taichu-lang/raven-agents/generative/underlying"
+)
+
+// The resource paths used when the options do not set them.
+const (
+	defaultTextPath      = "/v1/responses"
+	defaultImageGenPath  = "/v1/images/generations"
+	defaultImageEditPath = "/v1/images/edits"
 )
 
 type Provider struct {
@@ -39,6 +47,15 @@ func (p *Provider) modelID() string {
 	}
 
 	return p.options.Catalog.ID
+}
+
+// endpoint returns the url of the resource path under the base url. An empty path means the default one.
+func (p *Provider) endpoint(path, defaultPath string) string {
+	if path == "" {
+		path = defaultPath
+	}
+
+	return strings.TrimRight(p.options.BaseURL, "/") + "/" + strings.TrimLeft(path, "/")
 }
 
 func (p *Provider) Generate(ctx context.Context, input *underlying.GenerateRequest) underlying.ResponseStream {
@@ -79,7 +96,8 @@ func (p *Provider) generateText(
 
 		p.logger.Debug("request body of generation", "model", model, "body", params)
 
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.options.ChatURL, bytes.NewReader(body))
+		url := p.endpoint(p.options.TextPath, defaultTextPath)
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
 		if err != nil {
 			p.logger.Error("failed to create generation request", "err", err)
 			yield(nil, err)

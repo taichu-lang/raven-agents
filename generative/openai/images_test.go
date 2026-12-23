@@ -17,10 +17,9 @@ import (
 	"github.com/taichu-lang/raven-agents/generative/underlying"
 )
 
-func newImageTestProvider(endpoint string) *Provider {
+func newImageTestProvider() *Provider {
 	return &Provider{
 		options: &underlying.ProviderOptions{
-			ImageGenURL: endpoint,
 			Catalog: &underlying.Catalog{
 				ID:         "gpt-image-2",
 				Modalities: underlying.Modalities{Output: []string{"image"}},
@@ -173,7 +172,7 @@ func TestImageQualityTiers(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(fmt.Sprintf("%s %s %s%s", tt.model, tt.quality, tt.size, tt.ratio), func(t *testing.T) {
-			p := newImageTestProvider("")
+			p := newImageTestProvider()
 			p.options.Catalog.ID = tt.model
 			req := imageRequest("a cat", underlying.ResponseFormat{
 				Quality: tt.quality, Size: tt.size, AspectRatio: tt.ratio,
@@ -222,7 +221,7 @@ func TestImageSizes(t *testing.T) {
 }
 
 func TestBuildImageEditBody(t *testing.T) {
-	p := newImageTestProvider("https://api.openai.com/v1/responses")
+	p := newImageTestProvider()
 
 	source := underlying.NewMediaContentFromData(underlying.MediaTypeImagePNG, []byte("img"))
 	mask := underlying.NewMediaContentFromData(underlying.MediaTypeImagePNG, []byte("mask"))
@@ -346,7 +345,7 @@ func TestGenerateImageBlockingAgainstServer(t *testing.T) {
 	p := &Provider{
 		client: server.Client(),
 		options: &underlying.ProviderOptions{
-			ImageGenURL: server.URL + "/v1/images/generations",
+			BaseURL: server.URL,
 			Catalog: &underlying.Catalog{
 				ID:         "gpt-image-2",
 				Modalities: underlying.Modalities{Output: []string{"image"}},
@@ -426,7 +425,7 @@ func TestPDFContentFeedsFileInput(t *testing.T) {
 
 func TestGenerateDispatchesByModelKind(t *testing.T) {
 	t.Run("text model rejects image response format", func(t *testing.T) {
-		provider := newImageTestProvider("")
+		provider := newImageTestProvider()
 		provider.options.Catalog.Modalities = underlying.Modalities{Output: []string{"text"}}
 
 		var got error
@@ -445,7 +444,7 @@ func TestGenerateDispatchesByModelKind(t *testing.T) {
 	})
 
 	t.Run("image model rejects text response format", func(t *testing.T) {
-		provider := newImageTestProvider("")
+		provider := newImageTestProvider()
 		request := &underlying.GenerateRequest{
 			Messages: []*underlying.Message{
 				underlying.NewMessage(
@@ -470,4 +469,18 @@ func TestGenerateDispatchesByModelKind(t *testing.T) {
 			t.Fatalf("unexpected error: %v", got)
 		}
 	})
+}
+
+func TestEndpoint(t *testing.T) {
+	for _, tt := range []struct{ baseURL, path, want string }{
+		{"https://api.openai.com", "", "https://api.openai.com/v1/responses"},
+		{"https://gw.example/api/", "", "https://gw.example/api/v1/responses"},
+		{"https://gw.example/api", "/v3/responses", "https://gw.example/api/v3/responses"},
+		{"https://gw.example/api/", "v3/responses", "https://gw.example/api/v3/responses"},
+	} {
+		p := &Provider{options: &underlying.ProviderOptions{BaseURL: tt.baseURL}}
+		if got := p.endpoint(tt.path, defaultTextPath); got != tt.want {
+			t.Errorf("endpoint of %q and %q = %q, want %q", tt.baseURL, tt.path, got, tt.want)
+		}
+	}
 }

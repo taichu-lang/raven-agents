@@ -16,6 +16,9 @@ import (
 // of the same size and format as the mask (a png). A jpeg first image is re-encoded as png. The request is
 // returned as is without a mask, or when the bytes are not at hand (a url the api reads itself); otherwise a
 // copy is returned, so the caller's request is never modified.
+//
+// TODO(Leo): a webp first image is refused, although the media library accepts webp uploads. Re-encode it as
+// png too, once the differences between the image providers are sorted out.
 func prepareMaskedEdit(
 	req *underlying.GenerateRequest,
 ) (*underlying.GenerateRequest, error) {

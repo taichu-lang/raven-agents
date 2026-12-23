@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strings"
 
 	"github.com/taichu-lang/raven-agents/generative"
 	"github.com/taichu-lang/raven-agents/generative/underlying"
@@ -194,67 +193,24 @@ func NewImageGenerationTool(media underlying.MediaStore, options *ImageOptions) 
 
 // --- image generation ---
 
-// ImageInput is the user's input of an image turn.
-type ImageInput struct {
-	Prompt string
-
-	// Images are the source images, in order: the mask applies to the first one. Empty edits the latest image
-	// generated in the conversation, if any, or creates a new image.
-	Images []*underlying.MediaContent
-
-	// Mask is an optional PNG of the first image's size; alpha 0 marks the region to edit. It is a guide of
-	// this request only, so it is not part of the conversation.
-	Mask *underlying.MediaContent
-
-	// AspectRatio is "1:1", "3:2", "2:3", "4:3", "3:4", "16:9" or "9:16". Empty is "1:1" for a new image, while
-	// an edit lets the model decide, so that the source image is not reframed.
-	AspectRatio string
-
-	// Quality trades the quality of the image for the time it takes; empty uses the default of the model.
-	Quality underlying.ImageQuality
-}
-
 // RunImage runs an image turn: a single call of the image model, without tools, skills or compaction. The
-// conversation records the prompt and the source images as the user message, and the generated images as the
+// request carries the prompt, the source images and the optional mask in its user message, and the output
+// options in its image response format. The media middleware resolves its references in place, so the caller
+// must not reuse it.
+//
+// The conversation records the messages of the request without the mask, and the generated images as the
 // assistant message.
-func (a *Agent) RunImage(ctx context.Context, input *ImageInput) error {
-	sources := input.Images
-	// A follow-up without images refines the latest generated image; the user message keeps what the user sent.
-	if len(sources) == 0 && input.Mask == nil {
-		sources = generative.LatestGeneratedImage(a.contextManager.Messages)
+func (a *Agent) RunImage(ctx context.Context, request *underlying.GenerateRequest) error {
+	if len(request.Messages) == 0 {
+		return errors.New("image request: a user message is required")
 	}
 
-	aspectRatio := input.AspectRatio
-	if aspectRatio == "" && len(sources) == 0 {
-		aspectRatio = ImageAspectRatioSquare
+	messages := make([]*underlying.Message, 0, len(request.Messages))
+	for _, message := range request.Messages {
+		messages = append(messages, withoutMask(message))
 	}
 
-	requestContents := underlying.MessageContents{underlying.NewTextContent(strings.TrimSpace(input.Prompt))}
-	for _, source := range sources {
-		requestContents = append(requestContents, source)
-	}
-	if input.Mask != nil {
-		mask := *input.Mask
-		mask.Metadata = &underlying.MediaMetadata{ReferenceType: underlying.MediaReferenceMask}
-		requestContents = append(requestContents, &mask)
-	}
-
-	request := &underlying.GenerateRequest{
-		Messages: []*underlying.Message{underlying.NewMessage(underlying.RoleUser, requestContents)},
-		ResponseFormat: []*underlying.ResponseFormat{{
-			Type:        underlying.ResponseFormatImage,
-			AspectRatio: aspectRatio,
-			Quality:     input.Quality,
-		}},
-	}
-
-	contents := underlying.MessageContents{underlying.NewTextContent(input.Prompt)}
-	for _, image := range input.Images {
-		contents = append(contents, image)
-	}
-
-	message := underlying.NewMessage(underlying.RoleUser, contents)
-	return a.runTurn(ctx, []*underlying.Message{message}, func(ctx context.Context) error {
+	return a.runTurn(ctx, messages, func(ctx context.Context) error {
 		if err := a.generateImage(ctx, request); err != nil {
 			a.State.Status = database.TurnStatusFailed
 			return err
@@ -263,6 +219,22 @@ func (a *Agent) RunImage(ctx context.Context, input *ImageInput) error {
 		a.State.Status = database.TurnStatusDone
 		return nil
 	})
+}
+
+// withoutMask copies the message without the mask, which is a guide of one request only. The contents are never
+// shared with the message: the image media middleware replaces the references of the request with their bytes
+// in place, and those must not reach the conversation.
+func withoutMask(message *underlying.Message) *underlying.Message {
+	contents := make(underlying.MessageContents, 0, len(message.Contents))
+	for _, content := range message.Contents {
+		if media, ok := content.(*underlying.MediaContent); ok && media.IsMask() {
+			continue
+		}
+
+		contents = append(contents, content)
+	}
+
+	return &underlying.Message{ID: message.ID, Role: message.Role, Contents: contents}
 }
 
 func (a *Agent) generateImage(ctx context.Context, request *underlying.GenerateRequest) error {

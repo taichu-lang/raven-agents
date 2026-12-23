@@ -69,8 +69,8 @@ environment variables:
 
 ```sh
 export RAVEN_APIKEY=<your-api-key>
-export RAVEN_API=<responses-api-endpoint>   # must be compatible with the OpenAI Responses API,
-                                            # e.g. https://api.openai.com/v1/responses
+export RAVEN_API=<api-base-url>   # base url of an OpenAI Responses compatible API,
+                                  # e.g. https://api.openai.com
 ```
 
 ### 2. Configure the database
@@ -231,7 +231,7 @@ that target a gateway use `RAVEN_APIKEY` / `RAVEN_API`, and `09_web_search` also
 
 ```sh
 export OPENAI_APIKEY=<your-api-key>
-export OPENAI_API=<responses-api-endpoint>   # e.g. https://api.openai.com/v1/responses
+export OPENAI_API=<api-base-url>   # e.g. https://api.openai.com
 ```
 
 ### 01 — Get started (LLM runner)

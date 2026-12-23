@@ -1,3 +1,11 @@
+// This file defines the IR (intermediate representation) of the messages exchanged with large language models,
+// shared by all the providers and modalities.
+//
+// CONSTRAINT: define only what is exchanged with the model side here, ie. what a provider adapter sends to a
+// model or receives from it. Anything serving another consumer does not belong here, ex: a field only a client
+// needs to render a message (such as the signed url of a media). Define it in the layer that owns it, by
+// wrapping the IR type, ex: MediaContent in apiserver/domain.
+
 package underlying
 
 import (
@@ -318,10 +326,6 @@ type MediaContent struct {
 
 	// Name is the file name of an uploaded media, ex: the name of an attached document.
 	Name string `json:"name,omitzero"`
-
-	// URL is where a client loads a media library reference from. It is set on the copies presented to clients
-	// only, and never stored.
-	URL string `json:"url,omitzero"`
 
 	// Metadata tells how the model uses an input media; nil for a plain input, ex: an image to read, edit or
 	// take as a reference.

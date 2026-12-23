@@ -3,10 +3,7 @@ package gemini
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
-	"net/url"
-	"strings"
 
 	"github.com/taichu-lang/raven-agents/agent/util"
 	"github.com/taichu-lang/raven-agents/generative/underlying"
@@ -15,88 +12,43 @@ import (
 	"google.golang.org/genai/interactions/models/operations"
 )
 
-// defaultChatURL is the endpoint used when the options do not set one.
-const defaultChatURL = "https://generativelanguage.googleapis.com/v1beta/interactions"
+const (
+	// defaultBaseURL is used when the options do not set one.
+	defaultBaseURL = "https://generativelanguage.googleapis.com"
 
-// interactionsPath is the endpoint the SDK appends to the server url and the api version on its own.
-const interactionsPath = "/interactions"
+	// apiVersion is the version of the Interactions api, which the SDK puts between the base url and the path.
+	apiVersion = "v1beta"
+)
 
 // Provider implements underlying.Provider with the Gemini Interactions api, which serves both text and images.
 type Provider struct {
-	client      *interactions.Interactions
-	imageClient *interactions.Interactions
-	options     *underlying.ProviderOptions
-	logger      *slog.Logger
-
-	// err and imageErr are the configuration errors reported by every text and image generation.
-	err      error
-	imageErr error
+	client  *interactions.Interactions
+	options *underlying.ProviderOptions
+	logger  *slog.Logger
 }
 
 var _ underlying.Provider = (*Provider)(nil)
 
 func NewProvider(options *underlying.ProviderOptions) *Provider {
-	p := &Provider{
-		options: options,
-		logger:  slog.With("provider", "gemini"),
-	}
-
-	p.client, p.err = newClient(options.ChatURL, &options.ApiKey)
-
-	// Generating and editing images share one endpoint, the same as text unless set apart, so ImageEditURL is
-	// not used.
-	imageURL := options.ImageGenURL
-	if imageURL == "" {
-		imageURL = options.ChatURL
-	}
-
-	p.imageClient, p.imageErr = newClient(imageURL, &options.ApiKey)
-	return p
-}
-
-func newClient(endpoint string, apiKey *string) (*interactions.Interactions, error) {
-	serverURL, apiVersion, err := splitChatURL(endpoint)
-	if err != nil {
-		return nil, err
+	baseURL := options.BaseURL
+	if baseURL == "" {
+		baseURL = defaultBaseURL
 	}
 
 	// The service client is built directly rather than with genai.NewClient, which would let the GOOGLE_* and
 	// GEMINI_* environment variables override the options.
-	return interactions.New(
-		interactions.WithServerURL(serverURL),
+	client := interactions.New(
+		interactions.WithServerURL(baseURL),
 		interactions.WithAPIVersion(apiVersion),
 		interactions.WithClient(util.StreamClient),
-		interactions.WithSecurity(components.Security{AccessToken: apiKey}),
-	).Interactions, nil
-}
+		interactions.WithSecurity(components.Security{AccessToken: &options.ApiKey}),
+	).Interactions
 
-// splitChatURL splits the full endpoint (ex: https://generativelanguage.googleapis.com/v1beta/interactions)
-// into the server url and the api version the SDK builds it from. Any other endpoint is refused, ex: the
-// /v1/responses of a relay, as it does not speak this api.
-func splitChatURL(chatURL string) (serverURL, apiVersion string, err error) {
-	if chatURL == "" {
-		chatURL = defaultChatURL
+	return &Provider{
+		client:  client,
+		options: options,
+		logger:  slog.With("provider", "gemini"),
 	}
-
-	invalid := fmt.Errorf("gemini: url %q must look like %s", chatURL, defaultChatURL)
-
-	base, ok := strings.CutSuffix(strings.TrimRight(chatURL, "/"), interactionsPath)
-	if !ok {
-		return "", "", invalid
-	}
-
-	parsed, err := url.Parse(base)
-	if err != nil || parsed.Host == "" {
-		return "", "", invalid
-	}
-
-	index := strings.LastIndex(parsed.Path, "/")
-	if index < 0 || index == len(parsed.Path)-1 {
-		return "", "", invalid
-	}
-
-	apiVersion = parsed.Path[index+1:]
-	return strings.TrimSuffix(base, "/"+apiVersion), apiVersion, nil
 }
 
 func (p *Provider) modelID() string {
@@ -134,12 +86,6 @@ func (p *Provider) generateText(
 	input *underlying.GenerateRequest,
 ) underlying.ResponseStream {
 	return func(yield func(*underlying.ResponseChunk, error) bool) {
-		if p.err != nil {
-			p.logger.Error("invalid provider options", "err", p.err)
-			yield(nil, p.err)
-			return
-		}
-
 		params, err := p.newInteraction(input)
 		if err != nil {
 			p.logger.Error("invalid generation request", "err", err)

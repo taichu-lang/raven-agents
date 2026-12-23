@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"os"
 
@@ -22,7 +21,7 @@ func main() {
 
 	model := generative.NewRunner(&underlying.ProviderOptions{
 		ApiKey:       os.Getenv("OPENAI_APIKEY"),
-		ChatURL:      fmt.Sprintf("%s/v1/responses", os.Getenv("OPENAI_API")),
+		BaseURL:      os.Getenv("OPENAI_API"),
 		Instructions: "Extract entities from the input text",
 		Catalog: &underlying.Catalog{
 			ID: "gpt-6-astra",

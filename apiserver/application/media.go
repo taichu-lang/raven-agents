@@ -518,7 +518,8 @@ func (u *userMediaStore) Save(
 }
 
 // PresentMessages returns the messages with a signed url on every media reference, for clients. Messages
-// holding references are copied, so the url never reaches the stored history or the agent's context.
+// holding references are copied, so the url never reaches the stored history or the agent's context. The
+// media of the copies are domain contents: they are meant to be marshaled, not to be read as underlying ones.
 func (s *MediaService) PresentMessages(messages []*underlying.Message) []*underlying.Message {
 	if s == nil {
 		return messages
@@ -544,12 +545,19 @@ func (s *MediaService) PresentMessage(message *underlying.Message) *underlying.M
 		case *underlying.MediaContent:
 			contents = append(contents, s.presentMedia(c))
 		case *underlying.ToolResultContent:
-			result := *c
-			result.Media = make([]*underlying.MediaContent, 0, len(c.Media))
+			if len(c.Media) == 0 {
+				contents = append(contents, c)
+				continue
+			}
+
+			result := &domain.ToolResultContent{
+				Result: c,
+				Media:  make([]*domain.MediaContent, 0, len(c.Media)),
+			}
 			for _, media := range c.Media {
 				result.Media = append(result.Media, s.presentMedia(media))
 			}
-			contents = append(contents, &result)
+			contents = append(contents, result)
 		default:
 			contents = append(contents, content)
 		}
@@ -558,15 +566,14 @@ func (s *MediaService) PresentMessage(message *underlying.Message) *underlying.M
 	return &underlying.Message{ID: message.ID, Role: message.Role, Contents: contents}
 }
 
-func (s *MediaService) presentMedia(media *underlying.MediaContent) *underlying.MediaContent {
-	id, ok := media.MediaID()
-	if !ok {
-		return media
+// presentMedia signs the url of a media library reference; any other media is presented without one.
+func (s *MediaService) presentMedia(media *underlying.MediaContent) *domain.MediaContent {
+	presented := &domain.MediaContent{Media: media}
+	if id, ok := media.MediaID(); ok {
+		presented.URL = s.SignedURL(id)
 	}
 
-	presented := *media
-	presented.URL = s.SignedURL(id)
-	return &presented
+	return presented
 }
 
 func hasMediaReference(message *underlying.Message) bool {

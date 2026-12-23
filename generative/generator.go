@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 
+	"github.com/taichu-lang/raven-agents/generative/claude"
 	"github.com/taichu-lang/raven-agents/generative/gemini"
 	"github.com/taichu-lang/raven-agents/generative/openai"
 	"github.com/taichu-lang/raven-agents/generative/underlying"
@@ -71,14 +72,25 @@ func NewProvider(options *underlying.ProviderOptions) underlying.Provider {
 		panic(err)
 	}
 
-	// TODO(Leo): create provider based on protocol. Until then the lab of the model decides: Google models
-	// speak the Gemini api, all the others the OpenAI Responses api.
-	switch options.Catalog.Lab {
-	case underlying.LabGoogle:
+	switch options.Protocol {
+	case underlying.ProtocolMessages:
+		return claude.NewProvider(options)
+	case underlying.ProtocolInteractions:
 		return gemini.NewProvider(options)
-	default:
+	case underlying.ProtocolResponses, underlying.ProtocolImages:
 		return openai.NewProvider(options)
+	case "":
+	default:
+		slog.Warn("unsupported protocol, using the default one of the lab", "protocol", options.Protocol)
 	}
+
+	// Without a protocol the lab of the model decides: Google models speak the Gemini api, all the others the
+	// OpenAI ones.
+	if options.Catalog.Lab == underlying.LabGoogle {
+		return gemini.NewProvider(options)
+	}
+
+	return openai.NewProvider(options)
 }
 
 // documentsOf returns the documents attached to a user message; only users attach documents.
@@ -116,20 +128,4 @@ func mediaOf(message *underlying.Message) []*underlying.MediaContent {
 	}
 
 	return images
-}
-
-// LatestGeneratedImage returns the last image produced in the messages, by the image model (an assistant
-// message) or by the image tool (a tool result).
-func LatestGeneratedImage(messages []*underlying.Message) []*underlying.MediaContent {
-	for i := len(messages) - 1; i >= 0; i-- {
-		if messages[i].Role == underlying.RoleUser {
-			continue
-		}
-
-		if images := mediaOf(messages[i]); len(images) > 0 {
-			return images[len(images)-1:]
-		}
-	}
-
-	return nil
 }
