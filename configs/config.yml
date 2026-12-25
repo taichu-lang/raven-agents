@@ -120,18 +120,18 @@ prompt:
 #       image_edit_path: "/v1/images/edits"
 # default_image_model: gpt-image-2
 
-# Media library (optional): uploads and generated images, stored in a S3 bucket. Required by the image
-# mode, the image_generation tool and attachments.
-# media:
-#   # base64 encoded 32 byte key signing the media urls, e.g. `openssl rand -base64 32`
-#   signing_key: "${RAVEN_MEDIA_SIGNING_KEY}"
-#   max_upload_bytes: 20971520
-#   s3:
-#     endpoint: "localhost:9000"
-#     bucket: "raven-media"
-#     access_key: "${S3_ACCESS_KEY}"
-#     secret_key: "${S3_SECRET_KEY}"
-#     secure: false
+# Media library (required): uploads and generated images, stored in a S3 bucket.
+media:
+  # base64 encoded 32 byte key signing the media urls, e.g. `openssl rand -base64 32`. When empty, a random one is
+  # made at startup.
+  signing_key: "${RAVEN_MEDIA_SIGNING_KEY}"
+  max_upload_bytes: 20971520
+  s3:
+    endpoint: "localhost:9000"
+    bucket: "raven-media"
+    access_key: "${S3_ACCESS_KEY}"
+    secret_key: "${S3_SECRET_KEY}"
+    secure: false
 
 mcp:
   # base64 encoded 32 byte key, e.g. `openssl rand -base64 32`

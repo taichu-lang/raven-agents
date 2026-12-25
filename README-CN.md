@@ -130,8 +130,7 @@ Agent 有两条图片生成路径：
 - **对话模式（chat mode）** —— 对话模型调用内置的 `image_generation` 工具，由工具在背后运行图片模型。
 
 两条路径都会把生成的图片写入媒体库：图片字节存放在 S3 兼容的对象存储中，元数据存放在数据库里。用户
-上传的附件也使用同一个存储。`configs/config.yml` 中没有 `media` 段时，图片模式、`image_generation`
-工具和附件都会被禁用。
+上传的附件也使用同一个存储。`configs/config.yml` 中的 `media` 段是必填的，缺少时服务无法启动。
 
 ```yaml
 media:

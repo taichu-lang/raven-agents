@@ -131,8 +131,8 @@ The agent produces images in two ways:
   the scenes.
 
 Both paths save every image to the media library: the bytes go to an S3-compatible object store and the
-metadata to the database. Uploaded attachments use the same store. Without a `media` section in
-`configs/config.yml`, image mode, the `image_generation` tool and attachments are disabled.
+metadata to the database. Uploaded attachments use the same store. The `media` section of
+`configs/config.yml` is required: the server does not start without it.
 
 ```yaml
 media:

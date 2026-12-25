@@ -1,8 +1,6 @@
 package handler
 
 import (
-	"context"
-
 	"github.com/gin-gonic/gin"
 	"github.com/taichu-lang/raven-agents/apiserver/application"
 	"github.com/taichu-lang/raven-agents/apiserver/configs"
@@ -16,13 +14,9 @@ func NewChatService(
 	store *infrastructure.Store,
 	mcpManager *mcp.Manager,
 	catalogs configs.ModelCatalogSlice,
+	media *application.MediaService,
 ) *application.ChatService {
 	mcpService, err := application.NewMCPService(store.MCP, mcpManager, cfg.MCP.CredentialKey)
-	if err != nil {
-		panic(err)
-	}
-
-	media, err := application.NewMediaService(context.Background(), cfg.Media, store.Media)
 	if err != nil {
 		panic(err)
 	}
@@ -38,6 +32,7 @@ func AddRouters(
 	catalogs configs.ModelCatalogSlice,
 	store *infrastructure.Store,
 	chatService *application.ChatService,
+	media *application.MediaService,
 	mcpManager *mcp.Manager,
 ) error {
 	// Registered on the engine so that preflight OPTIONS requests, which match no route, still pass through it.
@@ -50,7 +45,7 @@ func AddRouters(
 	chatHandler := NewChatHandler(chatService)
 	chatHandler.AddRouters(group)
 
-	mediaHandler := NewMediaHandler(chatService.Media())
+	mediaHandler := NewMediaHandler(media)
 	mediaHandler.AddRouters(group)
 
 	skillService := application.NewSkillService(store.Skill)

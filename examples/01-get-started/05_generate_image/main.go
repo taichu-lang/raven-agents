@@ -77,7 +77,7 @@ func main() {
 		ApiKey:  os.Getenv("OPENAI_APIKEY"),
 		BaseURL: os.Getenv("OPENAI_API"),
 		Catalog: &underlying.Catalog{ID: "gpt-6-astra"},
-	})
+	}, nil)
 	feedbackContents := underlying.MessageContents{
 		underlying.NewTextContent("Describe the edited image in one sentence."),
 	}

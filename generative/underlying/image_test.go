@@ -134,6 +134,11 @@ func TestGenerateRequestValidateImage(t *testing.T) {
 			wantErr: "mask requires at least one source image",
 		},
 		{
+			name:    "two masks",
+			req:     imageTestRequest("a cat", nil, image, maskMedia(mask), maskMedia(mask)),
+			wantErr: "at most one mask",
+		},
+		{
 			name: "full edit",
 			req: imageTestRequest("replace the sky", &ResponseFormat{
 				Type:        ResponseFormatImage,

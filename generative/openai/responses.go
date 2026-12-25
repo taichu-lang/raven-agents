@@ -7,6 +7,7 @@ import (
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -113,7 +114,15 @@ func (p *Provider) generateText(
 			}()
 
 			for streaming.Next() {
-				usage, chunk := streamEventToResponse(streaming.Current())
+				event := streaming.Current()
+				if failed, ok := event.AsAny().(responses.ResponseFailedEvent); ok {
+					err := failureOf(&failed.Response)
+					p.logger.Error("generation failed", "err", err)
+					yield(nil, err)
+					return
+				}
+
+				usage, chunk := streamEventToResponse(event)
 
 				// Ensure that `usage` event comes before `final` event.
 				if usage != nil && !yield(usage, nil) {
@@ -142,47 +151,12 @@ func (p *Provider) generateText(
 			}
 
 			// Ensure that `usage` event comes before `final` event, matching the streaming order.
-			if usage := toUsageContent(response.Usage); usage != nil {
-				if !yield(&underlying.ResponseChunk{
-					Type:     underlying.ResponseChunkTypeUsage,
-					Role:     underlying.RoleAssistant,
-					Contents: underlying.MessageContents{usage},
-				}, nil) {
-					return
-				}
+			usage, final := responseToChunks(response)
+			if usage != nil && !yield(usage, nil) {
+				return
 			}
 
-			for _, out := range response.Output {
-				switch out := out.AsAny().(type) {
-				case responses.ResponseOutputMessage:
-					chunk := &underlying.ResponseChunk{
-						Type: underlying.ResponseChunkTypeFinal,
-						Role: underlying.RoleAssistant,
-					}
-					chunk.Contents = responsesToMessageContents(out.Content, chunk.Contents)
-					if !yield(chunk, nil) {
-						return
-					}
-
-				case responses.ResponseFunctionToolCall:
-					if !yield(&underlying.ResponseChunk{
-						Type:     underlying.ResponseChunkTypeFinal,
-						Role:     underlying.RoleAssistant,
-						Contents: underlying.MessageContents{underlying.NewToolCallContent(out.CallID, out.Name, out.Namespace, out.Arguments)},
-					}, nil) {
-						return
-					}
-
-				case responses.ResponseToolSearchCall:
-					if !yield(&underlying.ResponseChunk{
-						Type:     underlying.ResponseChunkTypeFinal,
-						Role:     underlying.RoleAssistant,
-						Contents: underlying.MessageContents{toolSearchCallToContent(out)},
-					}, nil) {
-						return
-					}
-				}
-			}
+			yield(final, nil)
 		}
 	}
 }
@@ -211,7 +185,16 @@ func (p *Provider) get(req *http.Request) (*responses.Response, error) {
 		return nil, err
 	}
 
+	if response.Status == responses.ResponseStatusFailed {
+		return nil, failureOf(&response)
+	}
+
 	return &response, nil
+}
+
+// failureOf returns the error of a response the model failed to generate.
+func failureOf(response *responses.Response) error {
+	return fmt.Errorf("openai: generation failed: %s: %s", response.Error.Code, response.Error.Message)
 }
 
 func (p *Provider) getStreaming(
@@ -249,6 +232,16 @@ func (p *Provider) newResponsesParams(model string, input *underlying.GenerateRe
 
 	for _, msg := range input.Messages {
 		params.Input = append(params.Input, inputItemsFromMessage(msg)...)
+	}
+
+	if config := input.GenerationConfig; config != nil {
+		params.MaxOutputTokens = config.MaxOutputTokens
+
+		// TODO(Leo): ReasoningLevelNone maps onto the least effort the model lists, so a model that only turns
+		// its thinking off by a toggle still thinks: each upstream of this api has a field of its own for it.
+		if effort := p.options.Catalog.ReasoningEffort(config.ReasoningLevel); effort != "" {
+			params.Reasoning = &ReasoningConfig{Effort: effort}
+		}
 	}
 
 	format := input.GetTextResponseFormat()

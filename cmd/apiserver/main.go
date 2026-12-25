@@ -5,6 +5,7 @@ import (
 	"os"
 
 	"github.com/gin-gonic/gin"
+	"github.com/taichu-lang/raven-agents/apiserver/application"
 	"github.com/taichu-lang/raven-agents/apiserver/configs"
 	"github.com/taichu-lang/raven-agents/apiserver/handler"
 	"github.com/taichu-lang/raven-agents/apiserver/infrastructure"
@@ -43,10 +44,16 @@ func main() {
 	mcpManager := mcp.NewManager()
 	defer mcpManager.Close()
 
+	media, err := application.NewMediaService(ctx, cfg.Media, store.Media)
+	if err != nil {
+		logger.Error("failed to init the media library", "err", err)
+		os.Exit(1)
+	}
+
 	engine := gin.Default()
 
-	chatService := handler.NewChatService(cfg, store, mcpManager, catalogs)
-	if err := handler.AddRouters(engine, cfg, catalogs, store, chatService, mcpManager); err != nil {
+	chatService := handler.NewChatService(cfg, store, mcpManager, catalogs, media)
+	if err := handler.AddRouters(engine, cfg, catalogs, store, chatService, media, mcpManager); err != nil {
 		logger.Error("failed to add routers", "err", err)
 		os.Exit(1)
 	}

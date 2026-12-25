@@ -24,8 +24,7 @@ type MediaHandler struct {
 	logger  *slog.Logger
 }
 
-// NewMediaHandler serves the media library; service is nil when the library is not configured, and the routes
-// then answer 503.
+// NewMediaHandler serves the media library.
 func NewMediaHandler(service *application.MediaService) *MediaHandler {
 	return &MediaHandler{service: service, logger: slog.With("handler", "media")}
 }
@@ -39,10 +38,6 @@ func (h *MediaHandler) AddRouters(router *gin.RouterGroup) {
 }
 
 func (h *MediaHandler) upload(c *gin.Context) {
-	if !h.available(c) {
-		return
-	}
-
 	file, err := c.FormFile("file")
 	if err != nil {
 		c.JSON(http.StatusBadRequest, domain.ApiCodeInput.WithError(err))
@@ -68,10 +63,6 @@ func (h *MediaHandler) upload(c *gin.Context) {
 }
 
 func (h *MediaHandler) list(c *gin.Context) {
-	if !h.available(c) {
-		return
-	}
-
 	var request domain.MediaPageRequest
 	if err := c.ShouldBindQuery(&request); err != nil {
 		c.JSON(http.StatusBadRequest, domain.ApiCodeInput.WithError(err))
@@ -90,10 +81,6 @@ func (h *MediaHandler) list(c *gin.Context) {
 }
 
 func (h *MediaHandler) get(c *gin.Context) {
-	if !h.available(c) {
-		return
-	}
-
 	ctx := c.Request.Context()
 	userID, _ := middlewares.UserIDFromContext(ctx)
 	media, err := h.service.Get(ctx, userID, c.Param("id"))
@@ -106,10 +93,6 @@ func (h *MediaHandler) get(c *gin.Context) {
 }
 
 func (h *MediaHandler) delete(c *gin.Context) {
-	if !h.available(c) {
-		return
-	}
-
 	ctx := c.Request.Context()
 	userID, _ := middlewares.UserIDFromContext(ctx)
 	if err := h.service.Delete(ctx, userID, c.Param("id")); err != nil {
@@ -123,10 +106,6 @@ func (h *MediaHandler) delete(c *gin.Context) {
 // content streams the bytes of a media. A media never changes, so the response is cached for as long as the
 // signed url is valid.
 func (h *MediaHandler) content(c *gin.Context) {
-	if !h.available(c) {
-		return
-	}
-
 	object, err := h.service.Content(c.Request.Context(), c.Param("id"), c.Request.URL.Query())
 	if err != nil {
 		h.fail(c, err)
@@ -148,18 +127,6 @@ func (h *MediaHandler) content(c *gin.Context) {
 	if _, err := io.Copy(c.Writer, object.Body); err != nil {
 		h.logger.Warn("failed to stream media content", "media_id", c.Param("id"), "err", err)
 	}
-}
-
-func (h *MediaHandler) available(c *gin.Context) bool {
-	if h.service == nil {
-		c.JSON(
-			http.StatusServiceUnavailable,
-			domain.ApiCodeResourceUnavailable.WithError(application.ErrMediaUnavailable),
-		)
-		return false
-	}
-
-	return true
 }
 
 func (h *MediaHandler) fail(c *gin.Context, err error) {

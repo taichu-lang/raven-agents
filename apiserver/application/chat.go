@@ -21,7 +21,6 @@ import (
 	"github.com/taichu-lang/raven-agents/pkg/event"
 	"github.com/taichu-lang/raven-agents/pkg/webcrawler"
 	"github.com/taichu-lang/raven-agents/sandbox"
-	"github.com/taichu-lang/raven-agents/sandbox/local"
 	"github.com/taichu-lang/raven-agents/tool"
 )
 
@@ -36,44 +35,53 @@ type GenerativeProviderRouter interface {
 	Pick(ctx context.Context, model string) *underlying.ProviderOptions
 }
 
-type ChatService struct {
-	cfg             *configs.Config
-	logger          *slog.Logger
-	store           *infrastructure.ConversationStore
-	skillsDir       string
-	sandboxProvider sandbox.Provider
-	models          map[string]*underlying.Catalog
-	mcp             *MCPService
-	router          GenerativeProviderRouter
-	prompt          *PromptTemplate
-	media           *MediaService
+// MediaLibrary is what a chat turn uses of the media library: MediaService, or a client of the one of a server
+// for an agent running elsewhere, ex: the local agent of the desktop.
+type MediaLibrary interface {
+	// Reference returns the message reference of the user's media, nil when the user has no such media.
+	Reference(ctx context.Context, userID int64, id string) (*underlying.MediaContent, error)
+
+	// ForUser binds the library to the user and conversation of a turn, as the agent sees it.
+	ForUser(userID int64, conversationID string) underlying.MediaStore
+
+	// PresentMessages returns the messages for the clients, see the function PresentMessages.
+	PresentMessages(ctx context.Context, messages []*underlying.Message) []*underlying.Message
 }
 
+type ChatService struct {
+	cfg       *configs.Config
+	logger    *slog.Logger
+	store     *infrastructure.ConversationStore
+	skillsDir string
+	models    map[string]*underlying.Catalog
+	mcp       *MCPService
+	router    GenerativeProviderRouter
+	prompt    *PromptTemplate
+	media     MediaLibrary
+}
+
+// NewChatService builds the service. The media library is required.
 func NewChatService(
 	cfg *configs.Config,
 	store *infrastructure.ConversationStore,
 	mcpService *MCPService,
 	router GenerativeProviderRouter,
-	media *MediaService,
+	media MediaLibrary,
 ) *ChatService {
-	prompt := NewPromptTemplate(cfg.Prompt.TitleGen)
+	if media == nil {
+		panic("the media library is required")
+	}
 
 	return &ChatService{
-		cfg:             cfg,
-		logger:          slog.With("service", "chat"),
-		store:           store,
-		skillsDir:       path.Join(cfg.AppDir, ".agents", "skills"),
-		sandboxProvider: local.NewProvider(),
-		mcp:             mcpService,
-		router:          router,
-		prompt:          prompt,
-		media:           media,
+		cfg:       cfg,
+		logger:    slog.With("service", "chat"),
+		store:     store,
+		skillsDir: path.Join(cfg.AppDir, ".agents", "skills"),
+		mcp:       mcpService,
+		router:    router,
+		prompt:    NewPromptTemplate(cfg.Prompt.TitleGen),
+		media:     media,
 	}
-}
-
-// Media returns the media library, nil when it is not configured.
-func (s *ChatService) Media() *MediaService {
-	return s.media
 }
 
 // Chat runs one turn of the conversation in the background and returns the stream of events it produces. The
@@ -89,11 +97,6 @@ func (s *ChatService) Chat(
 	ctx context.Context,
 	req *domain.ChatRequest,
 ) (<-chan *event.Event, domain.ApiCode) {
-	if req.Kind == underlying.ModelKindImage && s.media == nil {
-		s.logger.Error("media store is required in image generation", "conversation", req.ConversationID)
-		return nil, domain.ApiCodeResourceUnavailable
-	}
-
 	// Checked before anything is stored, so a refused request leaves no empty conversation behind.
 	providerContext := s.prepareProviderContext(ctx, req)
 	if err := providerContext.validate(); err != nil {
@@ -123,17 +126,14 @@ func (s *ChatService) Chat(
 		// Plugins installed on the request context contribute their LLM middlewares; the chat service stays
 		// unaware of what they are. They get the model that actually runs: the request may leave it out to use
 		// the default one.
-		Middlewares: s.middlewares(ctx, userID, req.ConversationID, providerContext.MainModel(), req.Kind),
+		Middlewares: middlewaresOf(ctx, userID, req.ConversationID, providerContext.MainModel(), req.Kind),
+		Media:       s.media.ForUser(userID, req.ConversationID),
 	}
 
 	// The tools only serve the chat model; the image model takes none.
 	registry := tool.NewToolRegistry(nil)
 	if req.Kind == underlying.ModelKindText {
 		s.addChatTools(ctx, userID, options, registry)
-	}
-
-	if s.media != nil {
-		options.Media = s.media.ForUser(userID, req.ConversationID)
 	}
 
 	a := agent.New(bus, registry, options)
@@ -188,8 +188,8 @@ func (s *ChatService) Chat(
 	return subscription.Channel, domain.ApiCodeSuccess
 }
 
-// middlewares collects the LLM middlewares the plugins of the request contribute for the model.
-func (s *ChatService) middlewares(
+// middlewaresOf collects the LLM middlewares the plugins of the request contribute for the model.
+func middlewaresOf(
 	ctx context.Context,
 	userID int64,
 	conversationID, model string,
@@ -217,7 +217,9 @@ func (s *ChatService) addChatTools(
 	options *agent.AgentOptions,
 	registry *tool.ToolRegistry,
 ) {
-	options.SandboxProvider = s.sandboxProvider
+	// Only the request picks a sandbox (ex: in the local agent of the desktop, where the commands run on the
+	// device of the user), so a server never runs the commands of a model on its own host.
+	options.SandboxProvider = sandbox.ProviderFromContext(ctx)
 	if s.cfg.WebCrawler != nil {
 		options.Crawler = webcrawler.NewCrawler(s.cfg.WebCrawler)
 	}
@@ -442,10 +444,6 @@ func (s *ChatService) resolveAttachments(
 		return nil, nil
 	}
 
-	if s.media == nil {
-		return nil, ErrMediaUnavailable
-	}
-
 	if len(mediaIDs) > maxAttachments {
 		return nil, fmt.Errorf("at most %d attachments", maxAttachments)
 	}
@@ -469,13 +467,13 @@ func (s *ChatService) resolveAttachments(
 
 // PresentEvent returns the payload of a chat stream event as clients see it: the media references of its
 // messages carry a signed url. The agent's own messages are left untouched.
-func (s *ChatService) PresentEvent(e *event.Event) any {
+func (s *ChatService) PresentEvent(ctx context.Context, e *event.Event) any {
 	switch payload := e.Payload.(type) {
 	case *underlying.Message:
-		return s.media.PresentMessage(payload)
+		return s.media.PresentMessages(ctx, []*underlying.Message{payload})[0]
 	case *event.TurnStartPayload:
 		presented := *payload
-		presented.Messages = s.media.PresentMessages(payload.Messages)
+		presented.Messages = s.media.PresentMessages(ctx, payload.Messages)
 		return &presented
 	default:
 		return e.Payload

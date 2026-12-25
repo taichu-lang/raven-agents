@@ -30,6 +30,11 @@ const (
 	// ProtocolInteractions represents Gemini interactions api for both text and images, endpoint is
 	// '/v1beta/interactions'.
 	ProtocolInteractions Protocol = "interactions"
+
+	// ProtocolRaven represents the generation api of the apiserver for both text and images, endpoint is
+	// '/v1/generations'. Only the caller speaks it: the server generates with the provider it picks for the
+	// model.
+	ProtocolRaven Protocol = "raven"
 )
 
 // ToolSearchToolName is the broadcast name of the tool search entry (name as protocol): an adapter that
@@ -52,11 +57,12 @@ type ProviderOptions struct {
 	Protocol Protocol `yaml:"protocol,omitzero" json:"protocol,omitzero"`
 
 	// BaseURL is the root of the api without the version, ex: https://api.openai.com, https://api.anthropic.com
-	// or https://generativelanguage.googleapis.com. It may carry a path prefix, ex: https://gw.example/api.
+	// or https://generativelanguage.googleapis.com. It may carry a path prefix, ex: https://gw.example/api. For
+	// ProtocolRaven it may also carry a query, which is sent with every request.
 	BaseURL string `yaml:"base_url" json:"base_url"`
 
 	// The resource paths under BaseURL, only used by ProtocolResponses and ProtocolImages. The other protocols
-	// have fixed ones, built by their SDKs.
+	// have fixed ones.
 
 	// TextPath is used for text generation, /v1/responses by default.
 	TextPath string `yaml:"text_path,omitzero"       json:"text_path,omitzero"`
@@ -67,6 +73,11 @@ type ProviderOptions struct {
 
 	// Alias is the model id used in the backend provider.
 	Alias string `yaml:"alias,omitempty" json:"alias,omitzero"`
+
+	// UseMediaReference exchanges the media with the provider as references to the library: it takes them as
+	// they are, and answers the generated images as references it saved. ProtocolRaven does not imply it: a
+	// server may forward to another one that has a library of its own.
+	UseMediaReference bool `yaml:"use_media_reference,omitzero" json:"use_media_reference,omitzero"`
 }
 
 func (p *ProviderOptions) Validate() error {

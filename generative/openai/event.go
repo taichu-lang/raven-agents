@@ -63,50 +63,65 @@ func streamEventToResponse(
 	case responses.ResponseOutputItemDoneEvent:
 		// One item is completed, no usage.
 
-	// TODO(Leo): if the response is incomplete, there is no 'response.completed' event. The assistant messages
-	// should be parsed in the 'response.output_item.done' event.
 	case responses.ResponseCompletedEvent:
-		// TODO(Leo): handle annotations.
-		chunk := &underlying.ResponseChunk{
-			ID:           e.Response.ID,
-			Type:         underlying.ResponseChunkTypeFinal,
-			Role:         underlying.RoleAssistant,
-			FinishReason: responsesFinishReason(&e.Response),
-		}
-		for _, output := range e.Response.Output {
-			if msg, ok := output.AsAny().(responses.ResponseOutputMessage); ok {
-				chunk.Contents = responsesToMessageContents(msg.Content, chunk.Contents)
-			}
+		return responseToChunks(&e.Response)
 
-			if call, ok := output.AsAny().(responses.ResponseFunctionToolCall); ok {
-				chunk.Contents = append(chunk.Contents, underlying.NewToolCallContent(call.CallID, call.Name, call.Namespace, call.Arguments))
-			}
-
-			if reasoning, ok := output.AsAny().(responses.ResponseReasoningItem); ok {
-				chunk.Contents = append(chunk.Contents, reasoningItemToContent(reasoning))
-			}
-
-			// There is no dedicated tool search SSE delta event: a client-executed search only surfaces as an
-			// output item of the completed response.
-			if searchCall, ok := output.AsAny().(responses.ResponseToolSearchCall); ok {
-				chunk.Contents = append(chunk.Contents, toolSearchCallToContent(searchCall))
-			}
-		}
-
-		// Do not append usage to the contents of message chunk, as consumers of those chunks are different.
-		if uc := toUsageContent(e.Response.Usage); uc != nil {
-			usage := &underlying.ResponseChunk{
-				Type:     underlying.ResponseChunkTypeUsage,
-				Role:     underlying.RoleAssistant,
-				Contents: underlying.MessageContents{uc},
-			}
-			return usage, chunk
-		}
-
-		return nil, chunk
+	// The response was cut, ex: by max_output_tokens. It comes in place of the completed event, and its tokens
+	// are billed as well.
+	case responses.ResponseIncompleteEvent:
+		return responseToChunks(&e.Response)
 	}
 
 	return nil, nil
+}
+
+// responseToChunks converts a finished response, streamed or not, returns `usage` (if exists), `final`.
+func responseToChunks(response *responses.Response) (*underlying.ResponseChunk, *underlying.ResponseChunk) {
+	// TODO(Leo): handle annotations.
+	final := &underlying.ResponseChunk{
+		ID:           response.ID,
+		Type:         underlying.ResponseChunkTypeFinal,
+		Role:         underlying.RoleAssistant,
+		FinishReason: responsesFinishReason(response),
+	}
+	for _, output := range response.Output {
+		switch item := output.AsAny().(type) {
+		case responses.ResponseOutputMessage:
+			final.Contents = responsesToMessageContents(item.Content, final.Contents)
+
+		case responses.ResponseFunctionToolCall:
+			// The arguments of a call the response was cut in are not valid json: the call cannot run, nor be
+			// sent back to a model.
+			if item.Status == responses.ResponseFunctionToolCallStatusIncomplete {
+				continue
+			}
+
+			final.Contents = append(
+				final.Contents,
+				underlying.NewToolCallContent(item.CallID, item.Name, item.Namespace, item.Arguments),
+			)
+
+		case responses.ResponseReasoningItem:
+			final.Contents = append(final.Contents, reasoningItemToContent(item))
+
+		// There is no dedicated tool search SSE delta event: a client-executed search only surfaces as an
+		// output item of the completed response.
+		case responses.ResponseToolSearchCall:
+			final.Contents = append(final.Contents, toolSearchCallToContent(item))
+		}
+	}
+
+	// Do not append usage to the contents of message chunk, as consumers of those chunks are different.
+	usage := toUsageContent(response.Usage)
+	if usage == nil {
+		return nil, final
+	}
+
+	return &underlying.ResponseChunk{
+		Type:     underlying.ResponseChunkTypeUsage,
+		Role:     underlying.RoleAssistant,
+		Contents: underlying.MessageContents{usage},
+	}, final
 }
 
 func responsesToMessageContents(
@@ -138,7 +153,7 @@ func toolSearchCallToContent(call responses.ResponseToolSearchCall) *underlying.
 	return underlying.NewToolSearchCallContent(call.ID, call.CallID, args)
 }
 
-// reasoningItemToContent converts a completed reasoning item from the response.completed event. The summary
+// reasoningItemToContent converts a completed reasoning item of a finished response. The summary
 // parts are joined into Summary for display (ex: replaying the "thinking" section from persisted history)
 // and round-trip back to the API as summary parts on subsequent turns. The item ID and the encrypted content
 // also round-trip: the encrypted content is the opaque payload the model needs to keep its reasoning context.

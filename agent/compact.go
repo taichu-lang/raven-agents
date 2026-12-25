@@ -101,7 +101,8 @@ func NewCompactor(
 ) *Compactor {
 	resolved := options.withDefaults()
 
-	runner := generative.NewRunner(provider, append(middlewares, generative.NewSummaryTagMiddleware())...)
+	// The media are handled by the given middlewares, as the summary needs none of the pixels.
+	runner := generative.NewRunner(provider, nil, append(middlewares, generative.NewSummaryTagMiddleware())...)
 	strategy := resolved.Strategy
 	if strategy == nil {
 		strategy = &llmSummarizer{runner: runner}

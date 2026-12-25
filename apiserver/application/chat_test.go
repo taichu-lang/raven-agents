@@ -5,9 +5,13 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/taichu-lang/raven-agents/agent"
 	"github.com/taichu-lang/raven-agents/apiserver/configs"
 	"github.com/taichu-lang/raven-agents/apiserver/domain"
 	"github.com/taichu-lang/raven-agents/generative/underlying"
+	"github.com/taichu-lang/raven-agents/sandbox"
+	"github.com/taichu-lang/raven-agents/sandbox/local"
+	"github.com/taichu-lang/raven-agents/tool"
 )
 
 type echoRouter struct{}
@@ -92,5 +96,21 @@ func TestChatRefusesUnavailableModels(t *testing.T) {
 				t.Fatalf("got code %d, want %d", code, domain.ApiCodeResourceUnavailable)
 			}
 		})
+	}
+}
+
+// A server has no sandbox of its own: the execution tools exist only when the request picks one.
+func TestChatToolsSandboxFromContext(t *testing.T) {
+	service := &ChatService{cfg: &configs.Config{}}
+	picked := local.NewProvider()
+	for want, ctx := range map[sandbox.Provider]context.Context{
+		nil:    t.Context(),
+		picked: sandbox.ContextWithProvider(t.Context(), picked),
+	} {
+		options := &agent.AgentOptions{}
+		service.addChatTools(ctx, 1, options, tool.NewToolRegistry(nil))
+		if options.SandboxProvider != want {
+			t.Errorf("sandbox = %v, want %v", options.SandboxProvider, want)
+		}
 	}
 }

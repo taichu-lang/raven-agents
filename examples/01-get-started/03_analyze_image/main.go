@@ -19,7 +19,7 @@ func main() {
 		Catalog: &underlying.Catalog{
 			ID: "gpt-6-astra",
 		},
-	})
+	}, nil)
 
 	image := "<your_image_file>"
 	imageData, err := os.ReadFile(image)

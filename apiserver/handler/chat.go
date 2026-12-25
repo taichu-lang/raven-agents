@@ -78,7 +78,7 @@ func (h *ChatHandler) chat(c *gin.Context) {
 				event.EventToolResult,
 				event.EventHumanApproval,
 				event.EventLLMReasoningDelta:
-				c.SSEvent(string(e.Name), h.service.PresentEvent(e))
+				c.SSEvent(string(e.Name), h.service.PresentEvent(ctx, e))
 
 			case event.EventTurnEnd:
 				turn := e.Payload.(*database.TurnModel)

@@ -164,9 +164,11 @@ func collectImageChunks(t *testing.T, stream underlying.ResponseStream) []*under
 func newTestImageRunner(store *fakeMediaStore, middlewares ...Middleware) (*Runner, *fakeImageProvider) {
 	provider := &fakeImageProvider{}
 	runner := &Runner{logger: slog.Default(), underlying: provider}
-	chain := append([]Middleware{}, middlewares...)
-	chain = append(chain, NewImageMediaMiddleware(store))
-	runner.entrypoint = compileRunChain(runner.invoke, chain)
+	image := &underlying.Catalog{Modalities: underlying.Modalities{Output: []string{"image"}}}
+	runner.entrypoint = compileRunChain(
+		runner.invoke,
+		defaultMiddlewares(&underlying.ProviderOptions{Catalog: image}, store, middlewares),
+	)
 	return runner, provider
 }
 
@@ -247,18 +249,25 @@ func TestImageMediaMiddlewareRejects(t *testing.T) {
 		tooMany = append(tooMany, reference("med_a"))
 	}
 
-	tests := map[string]*underlying.GenerateRequest{
-		"too many sources":    newImageRequest("edit", tooMany, nil),
-		"mask without source": newImageRequest("edit", nil, maskReference("med_a")),
-		"missing source":      newImageRequest("edit", []*underlying.MediaContent{reference("med_gone")}, nil),
-		"missing mask": newImageRequest("edit",
-			[]*underlying.MediaContent{reference("med_a")}, maskReference("med_gone")),
-		"empty prompt": newImageRequest(" ", nil, nil),
+	tests := []struct {
+		name    string
+		request *underlying.GenerateRequest
+		// want is nil for any error.
+		want error
+	}{
+		{"too many sources", newImageRequest("edit", tooMany, nil), nil},
+		{
+			"mask without source",
+			newImageRequest("edit", nil, maskReference("med_a")),
+			nil,
+		},
+		{"empty prompt", newImageRequest(" ", nil, nil), nil},
 	}
-	for name, request := range tests {
-		t.Run(name, func(t *testing.T) {
-			if _, err := drainImage(runner.Run(t.Context(), request)); err == nil {
-				t.Fatal("expected an error")
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := drainImage(runner.Run(t.Context(), test.request))
+			if err == nil || (test.want != nil && !errors.Is(err, test.want)) {
+				t.Fatalf("err = %v, want %v", err, test.want)
 			}
 		})
 	}

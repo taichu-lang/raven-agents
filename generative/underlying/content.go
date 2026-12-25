@@ -20,6 +20,7 @@ import (
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
+	"github.com/taichu-lang/raven-agents/tool"
 )
 
 type ContentKind string
@@ -520,6 +521,66 @@ type ToolDefinition struct {
 	InputSchema *jsonschema.Schema `json:"input_schema,omitzero"`
 }
 
+// Tools are the tools declared to a model. They are encoded as ToolDefinition: the model only needs the name,
+// the description and the input schema. The decoded ones carry these too and cannot be called.
+type Tools []tool.SchemaTool
+
+func (t Tools) MarshalJSON() ([]byte, error) {
+	definitions := make([]*ToolDefinition, 0, len(t))
+	for _, declared := range t {
+		if declared == nil {
+			return nil, errors.New("marshal tools: null tool")
+		}
+
+		definitions = append(definitions, &ToolDefinition{
+			Name:        declared.Name(),
+			Description: declared.Description(),
+			InputSchema: declared.InSchema(),
+		})
+	}
+
+	return json.Marshal(definitions)
+}
+
+func (t *Tools) UnmarshalJSON(data []byte) error {
+	var definitions []ToolDefinition
+	if err := json.Unmarshal(data, &definitions); err != nil {
+		return fmt.Errorf("unmarshal tools: %w", err)
+	}
+
+	tools := make(Tools, 0, len(definitions))
+	for _, definition := range definitions {
+		tools = append(tools, &declaredTool{definition: definition})
+	}
+
+	*t = tools
+	return nil
+}
+
+// declaredTool is a tool decoded from its definition.
+type declaredTool struct {
+	definition ToolDefinition
+}
+
+var _ tool.SchemaTool = (*declaredTool)(nil)
+
+func (d *declaredTool) Name() string {
+	return d.definition.Name
+}
+
+func (d *declaredTool) Description() string {
+	return d.definition.Description
+}
+
+func (d *declaredTool) InSchema() *jsonschema.Schema {
+	return d.definition.InputSchema
+}
+
+// OutSchema is always nil, as the definition does not carry it.
+func (d *declaredTool) OutSchema() *jsonschema.Schema {
+	return nil
+}
+
 // ToolSearchResultContent is the result of a tool search, living in a RoleTool message next to
 // ToolResultContent. It carries the full definitions of the tools the search resolved to.
 type ToolSearchResultContent struct {
@@ -602,6 +663,18 @@ func UnmarshalMessageContents(data []byte) (MessageContents, error) {
 	}
 
 	return contents, nil
+}
+
+// UnmarshalJSON decodes the contents by their type discriminator, see UnmarshalMessageContents. It lets a
+// struct holding a message be decoded as a whole, as encoding/json cannot pick the types of the elements.
+func (c *MessageContents) UnmarshalJSON(data []byte) error {
+	contents, err := UnmarshalMessageContents(data)
+	if err != nil {
+		return err
+	}
+
+	*c = contents
+	return nil
 }
 
 func unmarshalMessageContent(data json.RawMessage) (MessageContent, error) {

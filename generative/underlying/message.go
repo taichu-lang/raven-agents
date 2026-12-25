@@ -8,7 +8,6 @@ import (
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/google/uuid"
-	"github.com/taichu-lang/raven-agents/tool"
 )
 
 type MessageContents []MessageContent
@@ -18,7 +17,6 @@ type Role string
 const (
 	RoleUser      Role = "user"
 	RoleAssistant Role = "assistant"
-	RoleSystem    Role = "system"
 	RoleTool      Role = "tool"
 )
 
@@ -102,7 +100,7 @@ type GenerateRequest struct {
 	Messages []*Message `json:"messages"`
 
 	// Tools are declared to the model; they run on the client.
-	Tools []tool.SchemaTool `json:"tools,omitzero"`
+	Tools Tools `json:"tools,omitzero"`
 
 	// Stream answers with server-sent events rather than one response. Image models do not stream.
 	Stream bool `json:"stream,omitzero"`
@@ -259,8 +257,76 @@ func (r *GenerateRequest) ValidateImage() error {
 		}
 	}
 
+	if masks > 1 {
+		return fmt.Errorf("image request: at most one mask, got %d", masks)
+	}
+
 	if masks > 0 && sources == 0 {
 		return errors.New("image request: mask requires at least one source image")
+	}
+
+	return nil
+}
+
+// Validate checks that the request is well formed, whatever the model; an image request also has to pass
+// ValidateImage. It is meant for a request coming from outside the process, as the adapters take the shape of
+// the messages for granted.
+func (r *GenerateRequest) Validate() error {
+	if r.Model == "" {
+		return errors.New("model is required")
+	}
+
+	if len(r.Messages) == 0 {
+		return errors.New("messages are required")
+	}
+
+	for i, message := range r.Messages {
+		if message == nil {
+			return fmt.Errorf("messages[%d]: null message", i)
+		}
+	}
+
+	for i, declared := range r.Tools {
+		if declared == nil || declared.Name() == "" {
+			return fmt.Errorf("tools[%d]: name is required", i)
+		}
+	}
+
+	if config := r.GenerationConfig; config != nil {
+		if !config.ReasoningLevel.Valid() {
+			return fmt.Errorf("unknown reasoning level %q", config.ReasoningLevel)
+		}
+
+		if config.MaxOutputTokens < 0 {
+			return errors.New("max_output_tokens must not be negative")
+		}
+	}
+
+	return r.validateResponseFormat()
+}
+
+func (r *GenerateRequest) validateResponseFormat() error {
+	seen := make(map[string]struct{}, len(r.ResponseFormat))
+	for i, format := range r.ResponseFormat {
+		if format == nil {
+			return fmt.Errorf("response_format[%d]: null format", i)
+		}
+
+		switch format.Type {
+		case ResponseFormatText:
+			if format.Schema == nil {
+				return fmt.Errorf("response_format[%d]: schema is required", i)
+			}
+		case ResponseFormatImage:
+		default:
+			return fmt.Errorf("response_format[%d]: unknown type %q", i, format.Type)
+		}
+
+		if _, ok := seen[format.Type]; ok {
+			return fmt.Errorf("response_format[%d]: more than one %s format", i, format.Type)
+		}
+
+		seen[format.Type] = struct{}{}
 	}
 
 	return nil

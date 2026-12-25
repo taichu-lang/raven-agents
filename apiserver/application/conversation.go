@@ -18,8 +18,8 @@ type TitleGeneration struct {
 	done sync.WaitGroup
 }
 
-// GetConversations returns one cursor page of the conversations of a user, the most recently
-// created first. from is the id of the last item of the previous page, zero starts from the latest.
+// GetConversations returns one cursor page of the conversations of a user, the most recently created first.
+// from is the id of the last item of the previous page, zero starts from the latest.
 func (s *ChatService) GetConversations(
 	ctx context.Context,
 	userID, from, limit int64,
@@ -73,7 +73,8 @@ func (s *ChatService) GetConversation(
 			if err != nil {
 				return nil, err
 			}
-			messagesByTurn[seq] = s.media.PresentMessages(messages)
+
+			messagesByTurn[seq] = s.media.PresentMessages(ctx, messages)
 		}
 
 		view := &domain.ConversationView{
@@ -128,7 +129,7 @@ func (s *ChatService) NewTitleGeneration(
 		}
 
 		go func() {
-			runner := generative.NewRunner(provider)
+			runner := generative.NewRunner(provider, nil)
 			title := gen.generate(ctx, runner, prompt)
 			if title != "" {
 				if err := s.store.UpdateTitle(ctx, c.ID, title); err != nil {

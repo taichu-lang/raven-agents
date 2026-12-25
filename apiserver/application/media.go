@@ -32,9 +32,6 @@ import (
 )
 
 var (
-	// ErrMediaUnavailable is returned when the media library is not configured.
-	ErrMediaUnavailable = errors.New("media library is not available")
-
 	ErrMediaTooLarge    = errors.New("media is too large")
 	ErrMediaUnsupported = errors.New("unsupported media type, use png, jpeg, webp, pdf or markdown")
 
@@ -133,14 +130,14 @@ type MediaService struct {
 	logger     *slog.Logger
 }
 
-// NewMediaService connects the media library; it returns nil without error when the library is not configured.
+// NewMediaService connects the media library, whose configuration is required.
 func NewMediaService(
 	ctx context.Context,
 	cfg *configs.Media,
 	store *infrastructure.MediaStore,
 ) (*MediaService, error) {
 	if cfg == nil {
-		return nil, nil
+		return nil, errors.New("media is required")
 	}
 
 	objects, err := blob.NewRustFSStore(ctx, &cfg.S3)
@@ -517,25 +514,43 @@ func (u *userMediaStore) Save(
 	return underlying.NewMediaReference(model.MediaID, media.MediaType, model.Prompt), nil
 }
 
-// PresentMessages returns the messages with a signed url on every media reference, for clients. Messages
-// holding references are copied, so the url never reaches the stored history or the agent's context. The
-// media of the copies are domain contents: they are meant to be marshaled, not to be read as underlying ones.
-func (s *MediaService) PresentMessages(messages []*underlying.Message) []*underlying.Message {
+// PresentMessages returns the messages with a signed url on every media reference, see the function
+// PresentMessages.
+func (s *MediaService) PresentMessages(
+	_ context.Context,
+	messages []*underlying.Message,
+) []*underlying.Message {
 	if s == nil {
 		return messages
 	}
 
+	return PresentMessages(messages, s.SignedURL)
+}
+
+// PresentMessage is PresentMessages for one message.
+func (s *MediaService) PresentMessage(message *underlying.Message) *underlying.Message {
+	if s == nil {
+		return message
+	}
+
+	return presentMessage(message, s.SignedURL)
+}
+
+// PresentMessages returns the messages with the url clients load every media reference from, as urlOf gives it
+// for the id of the media; an empty one is left out. Messages holding references are copied, so the url never
+// reaches the stored history or the agent's context. The media of the copies are domain contents: they are
+// meant to be marshaled, not to be read as underlying ones.
+func PresentMessages(messages []*underlying.Message, urlOf func(id string) string) []*underlying.Message {
 	presented := make([]*underlying.Message, 0, len(messages))
 	for _, message := range messages {
-		presented = append(presented, s.PresentMessage(message))
+		presented = append(presented, presentMessage(message, urlOf))
 	}
 
 	return presented
 }
 
-// PresentMessage is PresentMessages for one message.
-func (s *MediaService) PresentMessage(message *underlying.Message) *underlying.Message {
-	if s == nil || message == nil || !hasMediaReference(message) {
+func presentMessage(message *underlying.Message, urlOf func(id string) string) *underlying.Message {
+	if message == nil || !hasMediaReference(message) {
 		return message
 	}
 
@@ -543,7 +558,7 @@ func (s *MediaService) PresentMessage(message *underlying.Message) *underlying.M
 	for _, content := range message.Contents {
 		switch c := content.(type) {
 		case *underlying.MediaContent:
-			contents = append(contents, s.presentMedia(c))
+			contents = append(contents, presentMedia(c, urlOf))
 		case *underlying.ToolResultContent:
 			if len(c.Media) == 0 {
 				contents = append(contents, c)
@@ -555,7 +570,7 @@ func (s *MediaService) PresentMessage(message *underlying.Message) *underlying.M
 				Media:  make([]*domain.MediaContent, 0, len(c.Media)),
 			}
 			for _, media := range c.Media {
-				result.Media = append(result.Media, s.presentMedia(media))
+				result.Media = append(result.Media, presentMedia(media, urlOf))
 			}
 			contents = append(contents, result)
 		default:
@@ -566,11 +581,11 @@ func (s *MediaService) PresentMessage(message *underlying.Message) *underlying.M
 	return &underlying.Message{ID: message.ID, Role: message.Role, Contents: contents}
 }
 
-// presentMedia signs the url of a media library reference; any other media is presented without one.
-func (s *MediaService) presentMedia(media *underlying.MediaContent) *domain.MediaContent {
+// presentMedia sets the url of a media library reference; any other media is presented without one.
+func presentMedia(media *underlying.MediaContent, urlOf func(id string) string) *domain.MediaContent {
 	presented := &domain.MediaContent{Media: media}
 	if id, ok := media.MediaID(); ok {
-		presented.URL = s.SignedURL(id)
+		presented.URL = urlOf(id)
 	}
 
 	return presented

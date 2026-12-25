@@ -24,7 +24,7 @@ func main() {
 		Catalog: &underlying.Catalog{
 			ID: "gpt-5.4",
 		},
-	})
+	}, nil)
 
 	for chunk, err := range model.RunText(ctx, "Hi") {
 		if err != nil {

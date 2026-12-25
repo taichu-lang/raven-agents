@@ -144,6 +144,11 @@ type InputFormatJSONSchema struct {
 	Strict bool               `json:"strict,omitzero"`
 }
 
+// ReasoningConfig tunes the reasoning of a reasoning model.
+type ReasoningConfig struct {
+	Effort string `json:"effort,omitzero"`
+}
+
 type ResponsesInput []*InputItemUnion
 
 type ResponsesParams struct {
@@ -151,6 +156,7 @@ type ResponsesParams struct {
 	Stream          bool             `json:"stream"`
 	Instructions    string           `json:"instructions,omitzero"`
 	MaxOutputTokens int64            `json:"max_output_tokens,omitzero"`
+	Reasoning       *ReasoningConfig `json:"reasoning,omitzero"`
 	Temperature     float64          `json:"temperature,omitzero"`
 	Input           ResponsesInput   `json:"input,omitzero"`
 	Text            *InputTextConfig `json:"text,omitzero"`

@@ -52,37 +52,9 @@ type MediaOutput interface {
 	ToolMedia() []*underlying.MediaContent
 }
 
-// newRunner builds the runner of the agent with the middleware chain of the model's modality. Text models use
-// the conversation media middleware and structured output validation; image models use the image media
-// middleware, which resolves the source references and saves the generated images.
-func newRunner(options *AgentOptions) *generative.Runner {
-	middlewares := make([]generative.Middleware, 0, len(options.Middlewares)+2)
-	if options.Generator.Catalog.Kind() == underlying.ModelKindImage {
-		middlewares = append(middlewares, options.Middlewares...)
-		middlewares = append(middlewares, generative.NewImageMediaMiddleware(options.Media))
-		return generative.NewRunner(options.Generator, middlewares...)
-	}
-
-	middlewares = append(middlewares, generative.NewStructuredOutputMiddleware())
-	if options.Media != nil {
-		budget := generative.MediaBudget{}
-		if options.Generator.Catalog.AcceptsImage() {
-			budget.Images = generative.DefaultMediaBudget
-		}
-
-		if options.Generator.Catalog.AcceptsPDF() {
-			budget.PDFs = generative.DefaultDocumentBudget
-		}
-
-		middlewares = append(middlewares, generative.NewMediaMiddleware(options.Media, budget))
-	}
-
-	middlewares = append(middlewares, options.Middlewares...)
-	return generative.NewRunner(options.Generator, middlewares...)
-}
-
 // compactionMiddlewares are the middlewares of the compaction call: the summary only needs the text, so the
-// media are replaced by their placeholders.
+// media are replaced by their placeholders, but for the markdown documents, which are loaded as text. It is the
+// same with UseMediaReference.
 func compactionMiddlewares(options *AgentOptions) []generative.Middleware {
 	if options.Media == nil {
 		return options.Middlewares
@@ -114,9 +86,7 @@ func (o *ImageGenerationOutput) ToolMedia() []*underlying.MediaContent {
 // NewImageGenerationTool creates the builtin `image_generation` tool of chat mode. It runs the image model
 // through the same image runner as image mode.
 func NewImageGenerationTool(media underlying.MediaStore, options *ImageOptions) tool.FuncTool {
-	middlewares := append([]generative.Middleware{}, options.Middlewares...)
-	middlewares = append(middlewares, generative.NewImageMediaMiddleware(media))
-	runner := generative.NewRunner(options.Model, middlewares...)
+	runner := generative.NewRunner(options.Model, media, options.Middlewares...)
 
 	imageTool, err := functool.New(functool.Config{
 		Name:        ToolNameImageGeneration,

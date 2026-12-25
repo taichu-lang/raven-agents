@@ -20,7 +20,7 @@ func main() {
 		Catalog: &underlying.Catalog{
 			ID: "gpt-5.4",
 		},
-	})
+	}, nil)
 
 	messages := make([]*underlying.Message, 0, 1)
 	messages = append(messages, &underlying.Message{

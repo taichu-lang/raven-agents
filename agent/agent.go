@@ -105,7 +105,7 @@ func New(mq event.Bus, tools *tool.ToolRegistry, options *AgentOptions) *Agent {
 		mq:           mq,
 		ToolRegistry: tools,
 		Hooks:        hook.NewRegistry(),
-		runner:       newRunner(options),
+		runner:       generative.NewRunner(options.Generator, options.Media, options.Middlewares...),
 	}
 	a.init(options)
 	return a
@@ -637,6 +637,11 @@ func (o *AgentOptions) validate() error {
 
 	if err := o.Generator.Validate(); err != nil {
 		return err
+	}
+
+	// The generated images are only kept as references, never as bytes in the conversation.
+	if o.Generator.Catalog.Kind() == underlying.ModelKindImage && o.Media == nil {
+		return errors.New("media is required by an image model")
 	}
 
 	if o.StoreCfg != nil {
