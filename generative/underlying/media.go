@@ -7,9 +7,9 @@ import (
 // MediaMeta describes a media being saved.
 type MediaMeta struct {
 	// Prompt is the prompt a generated image was made from.
-	Prompt string
+	Prompt string `json:"prompt,omitzero"`
 	// MessageID is the message that carries the media.
-	MessageID string
+	MessageID string `json:"message_id,omitzero"`
 }
 
 // MediaStore is the media library as seen by one generation: it is bound to the user (and the conversation) of

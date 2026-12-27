@@ -216,7 +216,7 @@ func (s *MediaService) Upload(
 		return s.present(existing), nil
 	}
 
-	model, err := s.save(ctx, userID, data, mediaType, &infrastructure.MediaModel{
+	model, err := s.Save(ctx, userID, data, mediaType, &infrastructure.MediaModel{
 		Source: source,
 		Name:   name,
 	})
@@ -233,7 +233,20 @@ func (s *MediaService) Get(ctx context.Context, userID int64, id string) (*domai
 		return nil, err
 	}
 
+	if model == nil {
+		return nil, database.ErrRecordNotFound
+	}
+
 	return s.present(model), nil
+}
+
+func (s *MediaService) GetModel(
+	ctx context.Context,
+	userID int64,
+	id string,
+) (*infrastructure.MediaModel, error) {
+	model, err := s.get(ctx, userID, id)
+	return model, err
 }
 
 func (s *MediaService) List(
@@ -284,6 +297,10 @@ func (s *MediaService) Delete(ctx context.Context, userID int64, id string) erro
 	model, err := s.get(ctx, userID, id)
 	if err != nil {
 		return err
+	}
+
+	if model == nil {
+		return database.ErrRecordNotFound
 	}
 
 	deleted, err := s.store.Delete(ctx, userID, id)
@@ -377,16 +394,7 @@ func (s *MediaService) sign(id string, expires int64) string {
 }
 
 func (s *MediaService) get(ctx context.Context, userID int64, id string) (*infrastructure.MediaModel, error) {
-	model, err := s.store.Get(ctx, userID, id)
-	if err != nil {
-		return nil, err
-	}
-
-	if model == nil {
-		return nil, database.ErrRecordNotFound
-	}
-
-	return model, nil
+	return s.store.Get(ctx, userID, id)
 }
 
 // load returns the media with its bytes, or nil when the user has no such media.
@@ -417,9 +425,11 @@ func (s *MediaService) load(ctx context.Context, userID int64, id string) (*unde
 	return media, nil
 }
 
-// save puts the bytes in the object store, then records the media; the record fields not derived from the bytes
-// come with template.
-func (s *MediaService) save(
+// Save puts the bytes in the object store, then records the media; the record fields not derived from the bytes
+// come with template. The media gets a new id when the template has none, and one that is taken fails with a
+// unique violation (see database.IsUniqueViolation). The bytes are not checked, neither their size nor their
+// type.
+func (s *MediaService) Save(
 	ctx context.Context,
 	userID int64,
 	data []byte,
@@ -427,13 +437,16 @@ func (s *MediaService) save(
 	template *infrastructure.MediaModel,
 ) (*infrastructure.MediaModel, error) {
 	digest := sha256.Sum256(data)
-	id := "med_" + hex.EncodeToString(randomBytes(16))
 	model := *template
-	model.MediaID = id
+	if model.MediaID == "" {
+		model.MediaID = "med_" + hex.EncodeToString(randomBytes(16))
+	}
 	model.UserID = userID
 	model.MediaType = string(mediaType)
 	model.Size = int64(len(data))
-	model.ObjectKey = fmt.Sprintf("%d/%s", userID, id)
+	// Unique to this call: when the id is taken, the object removed below must not be the one of the media
+	// holding it.
+	model.ObjectKey = fmt.Sprintf("%d/%s-%s", userID, model.MediaID, hex.EncodeToString(randomBytes(8)))
 	model.SHA256 = hex.EncodeToString(digest[:])
 	if config, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
 		model.Width, model.Height = config.Width, config.Height
@@ -446,7 +459,11 @@ func (s *MediaService) save(
 
 	if err := s.store.Create(ctx, &model); err != nil {
 		if err := s.objects.Delete(context.WithoutCancel(ctx), model.ObjectKey); err != nil {
-			s.logger.Warn("failed to remove the object of an unrecorded media", "media_id", id, "err", err)
+			s.logger.Warn(
+				"failed to remove the object of an unrecorded media",
+				"media_id", model.MediaID,
+				"err", err,
+			)
 		}
 
 		return nil, err
@@ -506,7 +523,7 @@ func (u *userMediaStore) Save(
 		template.OriginMessageID = meta.MessageID
 	}
 
-	model, err := u.service.save(ctx, u.userID, media.Data, media.MediaType, template)
+	model, err := u.service.Save(ctx, u.userID, media.Data, media.MediaType, template)
 	if err != nil {
 		return nil, err
 	}
