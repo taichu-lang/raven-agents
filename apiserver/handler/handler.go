@@ -48,9 +48,5 @@ func AddRouters(
 	mediaHandler := NewMediaHandler(media)
 	mediaHandler.AddRouters(group)
 
-	skillService := application.NewSkillService(store.Skill)
-	skillHandler := NewSkillHandler(skillService)
-	skillHandler.AddRouters(group)
-
 	return nil
 }

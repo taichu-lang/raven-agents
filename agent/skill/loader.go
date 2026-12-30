@@ -36,6 +36,16 @@ type frontmatter struct {
 	Name        string `yaml:"name"`
 	Description string `yaml:"description"`
 	Version     string `yaml:"version"`
+
+	// AllowedTools is either a string or a list, see parseAllowedTools.
+	AllowedTools any          `yaml:"allowed-tools"`
+	Requires     Requirements `yaml:"requires"`
+
+	// Metadata is free formed; the common skill format has the version in it, see declaredVersion.
+	Metadata any `yaml:"metadata"`
+
+	// Hooks are only noticed, see Manifest.HasHooks.
+	Hooks any `yaml:"hooks"`
 }
 
 type cacheEntry struct {

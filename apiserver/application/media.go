@@ -167,6 +167,10 @@ func NewMediaService(
 	}, nil
 }
 
+func (s *MediaService) GetObjectStore() blob.ObjectStore {
+	return s.objects
+}
+
 // Upload stores an uploaded file in the user's library: an image, a pdf or a markdown document. The media type
 // is sniffed from the bytes rather than trusted from the client; a file the user already uploaded for the same
 // purpose returns the existing media. The purpose is empty for a library file, or domain.MediaPurposeMask for

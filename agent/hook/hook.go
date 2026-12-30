@@ -2,6 +2,11 @@ package hook
 
 import "context"
 
+// TODO(Leo): the hooks a skill declares in its frontmatter (ex: Stop, PreToolUse) are ignored. To support them:
+// a stop event, whose handler can send the agent back to work with a reason; a handler running the command of the
+// skill in the sandbox, so on the desktop only; and the approval of the user, as neither they nor the model ask
+// for these commands. EventUserInput and EventPostToolUse are not emitted yet either.
+
 type Event string
 
 const (
